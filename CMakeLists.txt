@@ -6,6 +6,30 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 project(UZDoom)
 
+option(
+    UZDOOM_BUILD_RUST_CORE
+    "Build UZDoom Rust Core"
+    ON
+)
+
+if(UZDOOM_BUILD_RUST_CORE)
+
+    find_program(CARGO_EXECUTABLE cargo REQUIRED)
+
+    add_custom_target(uzdoom-rs-core
+        COMMAND
+            ${CARGO_EXECUTABLE} build
+            --manifest-path
+            "${CMAKE_SOURCE_DIR}/rust/Cargo.toml"
+            --release
+
+        WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
+
+        VERBATIM
+    )
+
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -269,7 +293,7 @@ macro( make_release_only )
 endmacro()
 
 set( ZDOOM_OUTPUT_DIR ${CMAKE_BINARY_DIR} CACHE PATH "Directory where zdoom.pk3 and the executable will be created." )
-set( ZDOOM_EXE_NAME "uzdoom" CACHE FILEPATH "Name of the executable to create" )
+set( ZDOOM_EXE_NAME "uzdoomrs" CACHE FILEPATH "Name of the executable to create" )
 
 if(DEFINED CMAKE_RUNTIME_OUTPUT_DIRECTORY)
 	set(ZDOOM_RESOURCE_DIR "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}")
@@ -636,6 +660,79 @@ option( DYN_OPENAL "Dynamically load OpenAL" ON )
 option( BUILD_NONFREE "Build non-free assets used by commercial games" ON )
 
 add_subdirectory( src )
+
+# ============================================================
+# UZDoom-RS - Rust Core Integration
+# ============================================================
+
+if(UZDOOM_BUILD_RUST_CORE)
+
+    if(WIN32)
+        set(RUST_CORE_LIBRARY
+            "${CMAKE_SOURCE_DIR}/rust/target/release/uzdoom_rs_core.lib"
+        )
+    else()
+        set(RUST_CORE_LIBRARY
+            "${CMAKE_SOURCE_DIR}/rust/target/release/libuzdoom_rs_core.a"
+        )
+    endif()
+
+    add_library(uzdoom-rs-core-lib STATIC IMPORTED GLOBAL)
+
+    set_target_properties(uzdoom-rs-core-lib PROPERTIES
+        IMPORTED_LOCATION "${RUST_CORE_LIBRARY}"
+    )
+
+    target_include_directories(zdoom PRIVATE
+        "${CMAKE_SOURCE_DIR}/rust/include"
+    )
+
+    target_link_libraries(zdoom
+        uzdoom-rs-core-lib
+    )
+
+    if(WIN32)
+        target_link_libraries(zdoom
+            ws2_32
+            userenv
+            ntdll
+            kernel32
+            Synchronization
+        )
+    endif()
+
+    add_dependencies(zdoom
+        uzdoom-rs-core
+    )
+
+    add_executable(uzdoom-rs-smoke-test EXCLUDE_FROM_ALL
+        rust/tests/ffi_smoke.cpp
+    )
+
+    target_include_directories(uzdoom-rs-smoke-test PRIVATE
+        "${CMAKE_SOURCE_DIR}/rust/include"
+    )
+
+    target_link_libraries(uzdoom-rs-smoke-test
+        uzdoom-rs-core-lib
+    )
+
+    if(WIN32)
+        target_link_libraries(uzdoom-rs-smoke-test
+            ws2_32
+            userenv
+            ntdll
+            kernel32
+            Synchronization
+        )
+    endif()
+
+    add_dependencies(uzdoom-rs-smoke-test
+        uzdoom-rs-core
+    )
+
+endif()
+
 add_subdirectory( libraries/lzma SYSTEM )
 add_subdirectory( tools SYSTEM )
 add_subdirectory( wadsrc )

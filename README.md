@@ -4,40 +4,13 @@
 
 </div>
 
-## Welcome to UZDoom!
+## Welcome to UZDoom-RS!
 
-[![Continuous Integration][badge_git]][status_git]
-[![Engine Translation status][badge_trans]][status_trans]
-[![Game Translation status][badge_trans_games]][status_trans_games]
-
-**UZDoom** is a modern, feature-rich source port for the classic game **DOOM**.
-
-A continuation of [ZDoom][zdoom] and [GZDoom][gzdoom], UZDoom enhances the original DOOM engine, providing advanced features like:
-
-* High-Resolution Graphics
-* Dynamic lighting
-* 3D Floors
-* Extensive Modding Support
-* Support for modern OpenGL and Vulkan renderers
-
-UZDoom is **free and open-source software**, built and maintained by a dedicated community of developers and enthusiasts.
-
-## 🙏 Acknowledgments
-
-UZDoom would not be possible without the foundational work of many people. We extend our immense gratitude to:
-
-* **id Software** for creating the original DOOM and releasing its source code.
-* **Marisa Heit** for her foundational work on ZDoom, and **Christoph Oelckers** for his work on GZDoom.
-* The countless modders, mappers, and artists in the DOOM community who continue to create amazing content.
-* All the contributors who have submitted code, reported bugs, and helped improve the project over the years.
-
-The **UZDoom Icon** was designed by **Carlos "Cardboard Marty" Sanchez**, copyrighted to the UZDoom Team, and licensed under **Creative Commons BY-SA 4.0**.
-
-See the [CONTRIBUTORS](CONTRIBUTORS) file for a full list of code contributors.
+**UZDoom-RS** is a UZDoom fork made in Rust.
 
 ## 📄 Legal
 
-UZDoom is licensed under the **GNU General Public License (GPL) version 3 or any later version (GPLv3+)**.
+UZDoom-RS is licensed under the **GNU General Public License (GPL) version 3 or any later version (GPLv3+)**.
 
 This program is distributed in the hope that it will be useful, but **WITHOUT ANY WARRANTY**. See the GNU General Public License for more details.
 
@@ -50,47 +23,26 @@ You can view the full license text here: <https://www.gnu.org/licenses/>
 * Copyright 2017-2025 GZDoom Maintainers and Contributors
 * Copyright 2025-2026 UZDoom Maintainers and Contributors
 
-## 🌐 Resources
+### 🛠️ Building UZDoom-RS
 
-* [Home Page][home]
-* [Wiki][wiki]
-* [Discord Server][community]
-* [Forum][forum]
-* [Engine Translation][status_trans]
-* [Game Translation][status_trans_games]
+To build UZDoom-RS from source, follow the instructions below.
 
-### 🛠️ Building UZDoom
+**Windows Requisites**
+Make sure you have Python3, CMake and Microsoft Visual Studio Community installed (only 2019 and above are officially supported).
+Visual Studio will need the "Desktop development with C++" workflow enabled.
+You can install python by running in a terminal `winget install python3`
 
-To build UZDoom from source, please see UZDoom's GitHub [wiki][gh_wiki] for a full list of dependencies and detailed instructions. Build For [Linux][gh_linux] / [Windows][gh_windows] / [MacOS][gh_apple]
+**CMake GUI**
+1.	Open CMake GUI and, for the source code option, select the folder containing the source.
+	For the build destination option, select the same folder and add `/build` to the end of it.
+	
+2.	Press the Configure button. When asked if you'd like to create the build folder, select yes.
+	You will then be prompted which version of Visual Studio you'd like to use.
+	Select the one you have downloaded and press Finish. If configured correctly, you should see no error messages at the bottom of the console.
+	
+3.	Click Generate. You will now have the solution available inside your folder containing the source.
 
-<div align="center">
-
-[ <img src="branding/UZDoom%20Banner.svg" alt="UZDoom Footer" style="height: 8em; width: 100%" /> ][repo]
-
-[<img alt="Translation status" style="width: 49%" src="https://hosted.weblate.org/widget/uzdoom/open-graph.png" />][status_trans]
-[<img alt="Translation status" style="width: 49%" src="https://hosted.weblate.org/widget/doom-engine-games/open-graph.png" />][status_trans_games]
-
-</div>
-
-[gzdoom]: https://github.com/ZDoom/gzdoom/
-[zdoom]: https://github.com/rheit/zdoom/
-
-[repo]: https://github.com/UZDoom/UZDoom/
-[home]: https://zdoom.org/
-[wiki]: https://zdoom.org/wiki/
-[forum]: https://forum.zdoom.org/
-[community]: https://dsc.gg/zdoom
-
-[gh_wiki]: https://github.com/UZDoom/UZDoom/wiki/
-[gh_linux]: https://github.com/UZDoom/UZDoom/wiki/Compilation#linux
-[gh_windows]: https://github.com/UZDoom/UZDoom/wiki/Compilation#windows
-[gh_apple]: https://github.com/UZDoom/UZDoom/wiki/Compilation#macos
-
-[status_git]: https://github.com/UZDoom/UZDoom/actions/workflows/continuous_integration.yml
-[badge_git]: https://github.com/UZDoom/UZDoom/actions/workflows/continuous_integration.yml/badge.svg
-
-[badge_trans]: https://hosted.weblate.org/widget/uzdoom/svg-badge.svg
-[status_trans]: https://hosted.weblate.org/engage/uzdoom/
-
-[badge_trans_games]: https://hosted.weblate.org/widget/doom-engine-games/svg-badge.svg
-[status_trans_games]: https://hosted.weblate.org/engage/doom-engine-games/
+4.	Go into the build folder CMake created and open the Visual Studio solution (UZDoom.sln). By default it will have the Debug build ready to compile.
+	In the top, select the drop down where it says Debug and change this to RelWithDebInfo.
+	
+5.	Under the Build menu, select Build Solution. If compiled correctly, there should be no errors at the bottom of the console.
