@@ -1,9 +1,3 @@
-<div align="center">
-
-[ <img src="branding/misc/logo-bg.svg" alt="UZDoom Icon" style="height: 8em; width: 100%" /> ][repo]
-
-</div>
-
 ## Welcome to UZDoom-RS!
 
 **UZDoom-RS** is a UZDoom fork made in Rust.
@@ -23,7 +17,7 @@ You can view the full license text here: <https://www.gnu.org/licenses/>
 * Copyright 2017-2025 GZDoom Maintainers and Contributors
 * Copyright 2025-2026 UZDoom Maintainers and Contributors
 
-### 🛠️ Building UZDoom-RS
+## 🛠️ Building UZDoom-RS
 
 To build UZDoom-RS from source, follow the instructions below.
 
