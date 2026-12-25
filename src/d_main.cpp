@@ -23,6 +23,8 @@
 
 // HEADER FILES ------------------------------------------------------------
 
+#include "uzdoom_rs.h"
+
 #include "c_cvars.h"
 #include "i_net.h"
 #include "i_soundinternal.h"
@@ -4208,6 +4210,8 @@ static int D_DoomMain_Internal (void)
 	const char *batchout = Args->CheckValue(FArg_errorlog);
 
 	D_DoomInit();
+
+	UZDoomRS::Initialize();
 
 	// [RH] Make sure zdoom.pk3 is always loaded,
 	// as it contains magic stuff we need.
