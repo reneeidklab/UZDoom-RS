@@ -44,6 +44,7 @@ public:
 
 	uint8_t Bind(int texunit, int num, int lastval);
 	void SetTextureFilterMode();
+	void SetLODBias(float bias);
 
 
 };

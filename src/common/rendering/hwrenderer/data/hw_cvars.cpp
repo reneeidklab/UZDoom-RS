@@ -135,6 +135,20 @@ CUSTOM_CVARD(Int, gl_texture_filter, 6, CVAR_ARCHIVE|CVAR_GLOBALCONFIG|CVAR_NOIN
 	screen->SetTextureFilterMode();
 }
 
+CUSTOM_CVARD(Int, r_texture_lod, 1, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL, "enables or disables adaptive texture LOD")
+{
+    self = self != 0 ? 1 : 0;
+    screen->SetTextureFilterMode();
+}
+
+CUSTOM_CVARD(Float, r_texture_lod_bias, 0.0f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG | CVAR_NOINITCALL, "controls texture LOD bias")
+{
+    if (self < 0.0f) self = 0.0f;
+    if (self > 4.0f) self = 4.0f;
+
+    screen->SetTextureFilterMode();
+}
+
 CVAR(Bool, gl_precache, false, CVAR_ARCHIVE)
 
 

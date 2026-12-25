@@ -25,6 +25,12 @@
 
 #include "uzdoom_rs.h"
 
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+
 #include "c_cvars.h"
 #include "i_net.h"
 #include "i_soundinternal.h"
@@ -1069,27 +1075,137 @@ static void DrawPaletteTester(int paletteno)
 //
 //==========================================================================
 
-uint64_t LastFPS, LastMSCount;
+uint64_t LastFPS = 0;
+uint64_t LastMSCount = 0;
+
+namespace
+{
+    constexpr size_t FRAME_HISTORY_SIZE = 1000;
+
+    struct FrameStatistics
+    {
+        std::array<double, FRAME_HISTORY_SIZE> history = {};
+
+        size_t sampleCount = 0;
+        size_t nextSample = 0;
+
+        double lastFrameMs = 0.0;
+        double averageFrameMs = 0.0;
+        double minFrameMs = 0.0;
+        double maxFrameMs = 0.0;
+
+        double low1Percent = 0.0;
+        double low01Percent = 0.0;
+
+        std::chrono::steady_clock::time_point lastFrameTime;
+        bool initialized = false;
+    };
+
+    FrameStatistics FrameStats;
+}
 
 void CalcFps()
 {
-	static uint64_t LastMS = 0, LastSec = 0, FrameCount = 0, LastTic = 0;
+    using Clock = std::chrono::steady_clock;
 
-	uint64_t ms = screen->FrameTime;
-	uint64_t howlong = (ms - LastMS) / i_timescale;
-	if ((signed)howlong > 0) // do this only once per frame.
-	{
-		uint32_t thisSec = (uint32_t)(ms / 1000);
-		if (LastSec < thisSec)
-		{
-			LastFPS = FrameCount / (thisSec - LastSec) * i_timescale;
-			LastSec = thisSec;
-			FrameCount = 0;
-		}
-		FrameCount++;
-		LastMS = ms;
-		LastMSCount = howlong;
-	}
+    const auto now = Clock::now();
+
+    if (!FrameStats.initialized)
+    {
+        FrameStats.lastFrameTime = now;
+        FrameStats.initialized = true;
+        return;
+    }
+
+    const double elapsed = std::chrono::duration<double, std::milli>(
+        now - FrameStats.lastFrameTime
+    ).count();
+
+    FrameStats.lastFrameTime = now;
+
+    if (elapsed <= 0.0)
+        return;
+
+    FrameStats.lastFrameMs = elapsed;
+
+    FrameStats.history[FrameStats.nextSample] = elapsed;
+
+    FrameStats.nextSample =
+        (FrameStats.nextSample + 1) % FRAME_HISTORY_SIZE;
+
+    if (FrameStats.sampleCount < FRAME_HISTORY_SIZE)
+        FrameStats.sampleCount++;
+
+    LastMSCount = static_cast<uint64_t>(elapsed + 0.5);
+    LastFPS = static_cast<uint64_t>(1000.0 / elapsed + 0.5);
+
+    std::array<double, FRAME_HISTORY_SIZE> sorted = {};
+
+    double total = 0.0;
+    double minimum = elapsed;
+    double maximum = elapsed;
+
+    for (size_t i = 0; i < FrameStats.sampleCount; i++)
+    {
+        const double value = FrameStats.history[i];
+
+        sorted[i] = value;
+        total += value;
+
+        minimum = std::min(minimum, value);
+        maximum = std::max(maximum, value);
+    }
+
+    std::sort(
+        sorted.begin(),
+        sorted.begin() + FrameStats.sampleCount
+    );
+
+    FrameStats.averageFrameMs =
+        total / FrameStats.sampleCount;
+
+    FrameStats.minFrameMs = minimum;
+    FrameStats.maxFrameMs = maximum;
+
+    // 1% Low: average frame time of the slowest 1%.
+    // 0.1% Low: average frame time of the slowest 0.1%.
+
+    const size_t count1Percent = std::max<size_t>(
+        1,
+        static_cast<size_t>(
+            std::ceil(FrameStats.sampleCount * 0.01)
+        )
+    );
+
+    const size_t count01Percent = std::max<size_t>(
+        1,
+        static_cast<size_t>(
+            std::ceil(FrameStats.sampleCount * 0.001)
+        )
+    );
+
+    double slow1Total = 0.0;
+    double slow01Total = 0.0;
+
+    for (size_t i = 0; i < count1Percent; i++)
+    {
+        slow1Total += sorted[
+            FrameStats.sampleCount - 1 - i
+        ];
+    }
+
+    for (size_t i = 0; i < count01Percent; i++)
+    {
+        slow01Total += sorted[
+            FrameStats.sampleCount - 1 - i
+        ];
+    }
+
+    FrameStats.low1Percent =
+        1000.0 / (slow1Total / count1Percent);
+
+    FrameStats.low01Percent =
+        1000.0 / (slow01Total / count01Percent);
 }
 
 ADD_STAT(fps)
@@ -1103,21 +1219,138 @@ static void DrawRateStuff()
 	static uint64_t LastMS = 0, LastSec = 0, FrameCount = 0, LastTic = 0;
 
 	// Draws frame time and cumulative fps
+	// Draws UZDoom-RS performance overlay.
 	if (vid_fps)
 	{
 		CalcFps();
-		char fpsbuff[40];
-		int chars;
-		int rate_x;
-		int textScale = active_con_scale(twod);
 
-		chars = mysnprintf(fpsbuff, countof(fpsbuff), "%2llu ms (%3llu fps)", (unsigned long long)LastMSCount, (unsigned long long)LastFPS);
-		rate_x = screen->GetWidth() / textScale - NewConsoleFont->StringWidth(&fpsbuff[0]);
-		ClearRect(twod, rate_x * textScale, 0, screen->GetWidth(), NewConsoleFont->GetHeight() * textScale, GPalette.BlackIndex, 0);
-		DrawText(twod, NewConsoleFont, CR_WHITE, rate_x, 0, (char*)&fpsbuff[0],
-			DTA_VirtualWidth, screen->GetWidth() / textScale,
-			DTA_VirtualHeight, screen->GetHeight() / textScale,
-			DTA_KeepRatio, true, TAG_DONE);
+		constexpr int LINE_COUNT = 7;
+
+		char lines[LINE_COUNT][160] = {};
+
+		int textScale = active_con_scale(twod);
+		int rate_x;
+		int maxWidth = 0;
+
+		UzrsTickStatistics tickStats = {};
+		const bool hasTickStats =
+			UZDoomRS::GetTickStatistics(tickStats);
+
+		mysnprintf(
+			lines[0],
+			countof(lines[0]),
+			"====== UZDoom-RS Performance ======"
+		);
+
+		if (FrameStats.sampleCount > 0)
+		{
+			mysnprintf(
+				lines[1],
+				countof(lines[1]),
+				"FPS: %llu | Frame Time: %.3f ms",
+				(unsigned long long)LastFPS,
+				FrameStats.lastFrameMs
+			);
+
+			mysnprintf(
+				lines[2],
+				countof(lines[2]),
+				"Average: %.3f ms | Min: %.3f ms | Max: %.3f ms",
+				FrameStats.averageFrameMs,
+				FrameStats.minFrameMs,
+				FrameStats.maxFrameMs
+			);
+
+			mysnprintf(
+				lines[3],
+				countof(lines[3]),
+				"1%% Low: %.1f FPS | 0.1%% Low: %.1f FPS",
+				FrameStats.low1Percent,
+				FrameStats.low01Percent
+			);
+		}
+		else
+		{
+			mysnprintf(lines[1], countof(lines[1]), "FPS: Measuring...");
+			mysnprintf(lines[2], countof(lines[2]), "Frame Time: Measuring...");
+			mysnprintf(lines[3], countof(lines[3]), "Low FPS: Measuring...");
+		}
+
+		if (hasTickStats && tickStats.samples > 0)
+		{
+			mysnprintf(
+				lines[4],
+				countof(lines[4]),
+				"Game Tick: %.3f ms | Average: %.3f ms",
+				tickStats.last_ns / 1000000.0,
+				tickStats.average_ns / 1000000.0
+			);
+		}
+		else
+		{
+			mysnprintf(
+				lines[4],
+				countof(lines[4]),
+				"Game Tick: Unavailable"
+			);
+		}
+
+		mysnprintf(
+			lines[5],
+			countof(lines[5]),
+			"Frame Samples: %llu / %llu",
+			(unsigned long long)FrameStats.sampleCount,
+			(unsigned long long)FRAME_HISTORY_SIZE
+		);
+
+		mysnprintf(
+			lines[6],
+			countof(lines[6]),
+			"=================================="
+		);
+
+		// Find the widest line.
+		for (int i = 0; i < LINE_COUNT; i++)
+		{
+			const int width = NewConsoleFont->StringWidth(lines[i]);
+
+			if (width > maxWidth)
+				maxWidth = width;
+		}
+
+		rate_x = screen->GetWidth() / textScale - maxWidth;
+
+		if (rate_x < 0)
+			rate_x = 0;
+
+		const int lineHeight = NewConsoleFont->GetHeight();
+
+		ClearRect(
+			twod,
+			rate_x * textScale,
+			0,
+			screen->GetWidth(),
+			LINE_COUNT * lineHeight * textScale,
+			GPalette.BlackIndex,
+			0
+		);
+
+		// Draw every line.
+		for (int i = 0; i < LINE_COUNT; i++)
+		{
+			DrawText(
+				twod,
+				NewConsoleFont,
+				CR_WHITE,
+				rate_x,
+				i * lineHeight,
+				lines[i],
+				DTA_VirtualWidth, screen->GetWidth() / textScale,
+				DTA_VirtualHeight, screen->GetHeight() / textScale,
+				DTA_KeepRatio, true,
+				TAG_DONE
+			);
+		}
 	}
 
 	int Height = screen->GetHeight();

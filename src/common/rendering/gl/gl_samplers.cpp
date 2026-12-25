@@ -125,7 +125,19 @@ void FSamplerManager::SetTextureFilterMode()
 	{
 		glBindSampler(i, bounds[i]);
 	}
+	SetLODBias(r_texture_lod ? r_texture_lod_bias : 0.0f);
 }
 
+void FSamplerManager::SetLODBias(float bias)
+{
+    for (int i = CLAMP_NONE; i <= CLAMP_XY; i++)
+    {
+        glSamplerParameterf(
+            mSamplers[i],
+            GL_TEXTURE_LOD_BIAS,
+            bias
+        );
+    }
+}
 
 }
