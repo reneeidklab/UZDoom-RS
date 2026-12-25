@@ -11,3 +11,4 @@ members = [
 wgpu = "31.0.1"
 pollster = "0.4"
 bytemuck = { version = "1", features = ["derive"] }
+glam = "0.30"

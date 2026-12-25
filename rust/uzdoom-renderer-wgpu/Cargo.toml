@@ -10,3 +10,4 @@ wgpu.workspace = true
 pollster.workspace = true
 bytemuck.workspace = true
 winit = "0.30"
+glam.workspace = true

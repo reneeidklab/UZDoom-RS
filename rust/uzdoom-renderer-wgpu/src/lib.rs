@@ -7,3 +7,5 @@ pub mod pipeline;
 pub mod draw;
 pub mod vertex;
 pub mod geometry;
+pub mod camera;
+pub mod camera_uniform;

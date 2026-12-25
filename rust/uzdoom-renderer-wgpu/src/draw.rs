@@ -16,6 +16,7 @@ pub fn draw_triangle(
     pipeline: &RenderPipeline,
     geometry: &Geometry,
     depth_view: &TextureView,
+    camera_bind_group: &wgpu::BindGroup,
 ) -> DrawOutcome {
     let frame = match surface.get_current_texture() {
         CurrentSurfaceTexture::Success(frame) => frame,
@@ -23,7 +24,7 @@ pub fn draw_triangle(
         CurrentSurfaceTexture::Suboptimal(frame) => {
             let view = frame.texture.create_view(&TextureViewDescriptor::default());
 
-            render_frame(device, queue, &view, depth_view, pipeline, geometry);
+            render_frame(device, queue, &view, depth_view, pipeline, geometry, camera_bind_group);
 
             queue.present(frame);
             return DrawOutcome::Reconfigure;
@@ -45,7 +46,7 @@ pub fn draw_triangle(
 
     let view = frame.texture.create_view(&TextureViewDescriptor::default());
 
-    render_frame(device, queue, &view, depth_view, pipeline, geometry);
+    render_frame(device, queue, &view, depth_view, pipeline, geometry, camera_bind_group);
 
     queue.present(frame);
 
@@ -59,6 +60,7 @@ fn render_frame(
     depth_view: &TextureView,
     pipeline: &RenderPipeline,
     geometry: &Geometry,
+    camera_bind_group: &wgpu::BindGroup,
 ) {
     let mut encoder = device.create_command_encoder(&CommandEncoderDescriptor {
         label: Some("UZDoom-RS Render Encoder"),
@@ -99,6 +101,7 @@ fn render_frame(
         });
 
         pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, camera_bind_group, &[]);
 
         pass.set_vertex_buffer(
             0,
