@@ -73,6 +73,22 @@ namespace UZDoomRS
         );
     }
 
+    bool SubmitJobWithPriority(
+        UzrsJobCallback callback,
+        void* userData,
+        UZRSJobPriority priority)
+    {
+        if (EngineHandle == nullptr)
+            return false;
+
+        return uzrs_jobs_submit_with_priority(
+            EngineHandle,
+            static_cast<uint32_t>(priority),
+            callback,
+            userData
+        );
+    }
+
     void WaitForJobs()
     {
         if (EngineHandle == nullptr)
