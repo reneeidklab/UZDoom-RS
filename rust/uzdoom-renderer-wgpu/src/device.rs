@@ -7,7 +7,10 @@ pub async fn request_device(
     let descriptor = DeviceDescriptor {
         label: Some("UZDoom-RS Device"),
         required_features: wgpu::Features::empty(),
-        required_limits: wgpu::Limits::default(),
+        required_limits: wgpu::Limits {
+            max_bind_groups: 5,
+            ..wgpu::Limits::default()
+        },
         ..Default::default()
     };
 

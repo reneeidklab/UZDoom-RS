@@ -5,14 +5,18 @@ use bytemuck::{Pod, Zeroable};
 pub struct Vertex {
     pub position: [f32; 3],
     pub color: [f32; 3],
+    pub uv: [f32; 2],
+    pub normal: [f32; 3],
 }
 
 impl Vertex {
     pub fn layout() -> wgpu::VertexBufferLayout<'static> {
-        const ATTRIBUTES: [wgpu::VertexAttribute; 2] =
+        const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
             wgpu::vertex_attr_array![
                 0 => Float32x3,
-                1 => Float32x3
+                1 => Float32x3,
+                2 => Float32x2,
+                3 => Float32x3
             ];
 
         wgpu::VertexBufferLayout {

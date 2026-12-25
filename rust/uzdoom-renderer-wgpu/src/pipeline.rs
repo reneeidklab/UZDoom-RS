@@ -16,21 +16,19 @@ fn create_uniform_layout(
     device: &Device,
     label: &str,
 ) -> BindGroupLayout {
-    device.create_bind_group_layout(
-        &BindGroupLayoutDescriptor {
-            label: Some(label),
-            entries: &[BindGroupLayoutEntry {
-                binding: 0,
-                visibility: ShaderStages::VERTEX,
-                ty: BindingType::Buffer {
-                    ty: BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        },
-    )
+    device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &[BindGroupLayoutEntry {
+            binding: 0,
+            visibility: ShaderStages::VERTEX_FRAGMENT,
+            ty: BindingType::Buffer {
+                ty: BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    })
 }
 
 pub fn create_pipeline(
@@ -38,6 +36,9 @@ pub fn create_pipeline(
     format: TextureFormat,
     camera_layout: &BindGroupLayout,
     model_layout: &BindGroupLayout,
+    material_layout: &BindGroupLayout,
+    texture_layout: &BindGroupLayout,
+    light_layout: &BindGroupLayout,
 ) -> RenderPipeline {
     let shader = device.create_shader_module(
         ShaderModuleDescriptor {
@@ -54,6 +55,9 @@ pub fn create_pipeline(
             bind_group_layouts: &[
                 Some(camera_layout),
                 Some(model_layout),
+                Some(material_layout),
+                Some(texture_layout),
+                Some(light_layout),
             ],
             immediate_size: 0,
         },
@@ -96,5 +100,56 @@ pub fn create_pipeline(
             multiview_mask: None,
             cache: None,
         },
+    )
+}
+
+pub fn create_material_layout(
+    device: &wgpu::Device,
+) -> wgpu::BindGroupLayout {
+    create_uniform_layout(device, "UZDoom-RS Material Layout")
+}
+
+pub fn create_texture_layout(
+    device: &wgpu::Device,
+) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(
+        &wgpu::BindGroupLayoutDescriptor {
+            label: Some("UZDoom-RS Texture Layout"),
+            entries: &[
+                // Texture
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float {
+                            filterable: true,
+                        },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+
+                // Sampler
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(
+                        wgpu::SamplerBindingType::Filtering,
+                    ),
+                    count: None,
+                },
+            ],
+        },
+    )
+}
+
+
+pub fn create_light_layout(
+    device: &wgpu::Device,
+) -> wgpu::BindGroupLayout {
+    create_uniform_layout(
+        device,
+        "UZDoom-RS Light Layout",
     )
 }

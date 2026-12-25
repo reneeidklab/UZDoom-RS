@@ -17,6 +17,7 @@ pub fn draw_scene(
     scene: &Scene,
     depth_view: &TextureView,
     camera_bind_group: &BindGroup,
+    light_bind_group: &BindGroup,
 ) -> DrawOutcome {
     // Atualiza o uniform individual de cada objeto.
     for object in &scene.objects {
@@ -24,6 +25,8 @@ pub fn draw_scene(
         uniform.update(object.model.matrix());
 
         object.model_buffer.update(queue, &uniform);
+
+        object.material_buffer.update(queue, &object.material);
     }
 
     let frame = match surface.get_current_texture() {
@@ -42,6 +45,7 @@ pub fn draw_scene(
                 pipeline,
                 scene,
                 camera_bind_group,
+                light_bind_group,
             );
 
             queue.present(frame);
@@ -76,6 +80,7 @@ pub fn draw_scene(
         pipeline,
         scene,
         camera_bind_group,
+        light_bind_group,
     );
 
     queue.present(frame);
@@ -91,6 +96,7 @@ fn render_frame(
     pipeline: &RenderPipeline,
     scene: &Scene,
     camera_bind_group: &BindGroup,
+    light_bind_group: &BindGroup,
 ) {
     let mut encoder = device.create_command_encoder(
         &CommandEncoderDescriptor {
@@ -156,6 +162,20 @@ fn render_frame(
             pass.set_index_buffer(
                 geometry.index_buffer.slice(..),
                 IndexFormat::Uint16,
+            );
+
+            pass.set_bind_group(2, &object.material_buffer.bind_group, &[]);
+
+            pass.set_bind_group(
+                3,
+                &object.texture_bind_group.bind_group,
+                &[],
+            );
+
+            pass.set_bind_group(
+                4,
+                light_bind_group,
+                &[],
             );
 
             pass.draw_indexed(

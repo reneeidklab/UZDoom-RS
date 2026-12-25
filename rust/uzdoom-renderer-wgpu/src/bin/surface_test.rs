@@ -1,7 +1,8 @@
+
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::{Quat, Vec3};
+use glam::{Quat, Vec3, Vec4};
 
 use winit::{
     application::ApplicationHandler,
@@ -17,6 +18,9 @@ use uzdoom_renderer_wgpu::{
         create_pipeline,
         create_camera_layout,
         create_model_layout,
+        create_material_layout,
+        create_texture_layout,
+        create_light_layout,
     },
     draw::{draw_scene, DrawOutcome},
     vertex::Vertex,
@@ -25,29 +29,62 @@ use uzdoom_renderer_wgpu::{
     mesh::Mesh,
     model::Model,
     scene::Scene,
+    material::Material,
+    texture_loader::TextureLoader,
+    sampler::Sampler,
+    light_uniform::LightUniform,
+    light_buffer::LightBuffer,
 };
 
 fn create_cube(device: &wgpu::Device) -> Mesh {
     let vertices = [
-        Vertex { position: [-0.8, -0.8,  0.8], color: [1.0, 0.0, 0.0] },
-        Vertex { position: [ 0.8, -0.8,  0.8], color: [0.0, 1.0, 0.0] },
-        Vertex { position: [ 0.8,  0.8,  0.8], color: [0.0, 0.0, 1.0] },
-        Vertex { position: [-0.8,  0.8,  0.8], color: [1.0, 1.0, 0.0] },
+        // Front (+Z)
+        Vertex { position: [-0.8, -0.8,  0.8], color: [1.0; 3], uv: [0.0, 1.0], normal: [ 0.0,  0.0,  1.0] },
+        Vertex { position: [ 0.8, -0.8,  0.8], color: [1.0; 3], uv: [1.0, 1.0], normal: [ 0.0,  0.0,  1.0] },
+        Vertex { position: [ 0.8,  0.8,  0.8], color: [1.0; 3], uv: [1.0, 0.0], normal: [ 0.0,  0.0,  1.0] },
+        Vertex { position: [-0.8,  0.8,  0.8], color: [1.0; 3], uv: [0.0, 0.0], normal: [ 0.0,  0.0,  1.0] },
 
-        Vertex { position: [-0.8, -0.8, -0.8], color: [1.0, 0.0, 1.0] },
-        Vertex { position: [ 0.8, -0.8, -0.8], color: [0.0, 1.0, 1.0] },
-        Vertex { position: [ 0.8,  0.8, -0.8], color: [1.0, 1.0, 1.0] },
-        Vertex { position: [-0.8,  0.8, -0.8], color: [0.3, 0.3, 0.3] },
+        // Back (-Z)
+        Vertex { position: [ 0.8, -0.8, -0.8], color: [1.0; 3], uv: [0.0, 1.0], normal: [ 0.0,  0.0, -1.0] },
+        Vertex { position: [-0.8, -0.8, -0.8], color: [1.0; 3], uv: [1.0, 1.0], normal: [ 0.0,  0.0, -1.0] },
+        Vertex { position: [-0.8,  0.8, -0.8], color: [1.0; 3], uv: [1.0, 0.0], normal: [ 0.0,  0.0, -1.0] },
+        Vertex { position: [ 0.8,  0.8, -0.8], color: [1.0; 3], uv: [0.0, 0.0], normal: [ 0.0,  0.0, -1.0] },
+
+        // Left (-X)
+        Vertex { position: [-0.8, -0.8, -0.8], color: [1.0; 3], uv: [0.0, 1.0], normal: [-1.0,  0.0,  0.0] },
+        Vertex { position: [-0.8, -0.8,  0.8], color: [1.0; 3], uv: [1.0, 1.0], normal: [-1.0,  0.0,  0.0] },
+        Vertex { position: [-0.8,  0.8,  0.8], color: [1.0; 3], uv: [1.0, 0.0], normal: [-1.0,  0.0,  0.0] },
+        Vertex { position: [-0.8,  0.8, -0.8], color: [1.0; 3], uv: [0.0, 0.0], normal: [-1.0,  0.0,  0.0] },
+
+        // Right (+X)
+        Vertex { position: [ 0.8, -0.8,  0.8], color: [1.0; 3], uv: [0.0, 1.0], normal: [ 1.0,  0.0,  0.0] },
+        Vertex { position: [ 0.8, -0.8, -0.8], color: [1.0; 3], uv: [1.0, 1.0], normal: [ 1.0,  0.0,  0.0] },
+        Vertex { position: [ 0.8,  0.8, -0.8], color: [1.0; 3], uv: [1.0, 0.0], normal: [ 1.0,  0.0,  0.0] },
+        Vertex { position: [ 0.8,  0.8,  0.8], color: [1.0; 3], uv: [0.0, 0.0], normal: [ 1.0,  0.0,  0.0] },
+
+        // Top (+Y)
+        Vertex { position: [-0.8,  0.8,  0.8], color: [1.0; 3], uv: [0.0, 1.0], normal: [ 0.0,  1.0,  0.0] },
+        Vertex { position: [ 0.8,  0.8,  0.8], color: [1.0; 3], uv: [1.0, 1.0], normal: [ 0.0,  1.0,  0.0] },
+        Vertex { position: [ 0.8,  0.8, -0.8], color: [1.0; 3], uv: [1.0, 0.0], normal: [ 0.0,  1.0,  0.0] },
+        Vertex { position: [-0.8,  0.8, -0.8], color: [1.0; 3], uv: [0.0, 0.0], normal: [ 0.0,  1.0,  0.0] },
+
+        // Bottom (-Y)
+        Vertex { position: [-0.8, -0.8, -0.8], color: [1.0; 3], uv: [0.0, 1.0], normal: [ 0.0, -1.0,  0.0] },
+        Vertex { position: [ 0.8, -0.8, -0.8], color: [1.0; 3], uv: [1.0, 1.0], normal: [ 0.0, -1.0,  0.0] },
+        Vertex { position: [ 0.8, -0.8,  0.8], color: [1.0; 3], uv: [1.0, 0.0], normal: [ 0.0, -1.0,  0.0] },
+        Vertex { position: [-0.8, -0.8,  0.8], color: [1.0; 3], uv: [0.0, 0.0], normal: [ 0.0, -1.0,  0.0] },
     ];
 
-    let indices: [u16; 36] = [
-        0, 1, 2, 0, 2, 3,
-        5, 4, 7, 5, 7, 6,
-        4, 0, 3, 4, 3, 7,
-        1, 5, 6, 1, 6, 2,
-        3, 2, 6, 3, 6, 7,
-        4, 5, 1, 4, 1, 0,
-    ];
+    let mut indices = Vec::with_capacity(36);
+
+    for face in 0..6u16 {
+        let base = face * 4;
+
+        indices.extend_from_slice(&[
+            base, base + 1, base + 2,
+            base, base + 2, base + 3,
+        ]);
+    }
 
     Mesh::new(device, &vertices, &indices)
 }
@@ -58,10 +95,16 @@ struct TestApp {
     surface: Option<WgpuSurface>,
     pipeline: Option<wgpu::RenderPipeline>,
     scene: Option<Scene>,
+
     model_layout: Option<wgpu::BindGroupLayout>,
+    material_layout: Option<wgpu::BindGroupLayout>,
+
     camera: Option<Camera>,
     camera_buffer: Option<CameraBuffer>,
+
     start_time: Instant,
+
+    light_buffer: Option<LightBuffer>,
 }
 
 impl TestApp {
@@ -72,10 +115,16 @@ impl TestApp {
             surface: None,
             pipeline: None,
             scene: None,
+
             model_layout: None,
+            material_layout: None,
+
             camera: None,
             camera_buffer: None,
+
             start_time: Instant::now(),
+
+            light_buffer: None,
         }
     }
 }
@@ -90,15 +139,19 @@ impl ApplicationHandler for TestApp {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("UZDoom-RS Scene Test")
-                        .with_inner_size(winit::dpi::PhysicalSize::new(1280, 720)),
+                        .with_title("UZDoom-RS Material Test")
+                        .with_inner_size(
+                            winit::dpi::PhysicalSize::new(1280, 720),
+                        ),
                 )
                 .expect("Failed to create window")
         );
 
+        // Inicializa o renderer.
         let renderer = pollster::block_on(WgpuRenderer::new())
             .expect("GPU initialization failed");
 
+        // Cria a surface.
         let surface = WgpuSurface::new(
             &renderer.instance,
             &renderer.adapter,
@@ -107,16 +160,50 @@ impl ApplicationHandler for TestApp {
         )
         .expect("Surface initialization failed");
 
+        // Cria os layouts.
         let camera_layout = create_camera_layout(&renderer.device);
         let model_layout = create_model_layout(&renderer.device);
+        let material_layout = create_material_layout(&renderer.device);
+        let texture_layout = create_texture_layout(&renderer.device);
+        let light_layout = create_light_layout(&renderer.device);
 
+        // Luz
+        let light_uniform = LightUniform::new(
+            Vec3::new(-1.0, -1.0, -1.0),
+            Vec3::ONE,
+            1.0,
+            0.15,
+        );
+
+        let light_buffer = LightBuffer::new(
+            &renderer.device,
+            &light_layout,
+            &light_uniform,
+        );
+
+        // Carrega a textura PNG.
+        let texture = TextureLoader::load(
+            &renderer.device,
+            &renderer.queue,
+            concat!(env!("CARGO_MANIFEST_DIR"), "/assets/test.png"),
+        )
+        .expect("Failed to load test texture");
+
+        // Cria o sampler.
+        let sampler = Sampler::new(&renderer.device);
+
+        // Cria o pipeline.
         let pipeline = create_pipeline(
             &renderer.device,
             surface.config.format,
             &camera_layout,
             &model_layout,
+            &material_layout,
+            &texture_layout,
+            &light_layout,
         );
 
+        // Cria a câmera.
         let camera = Camera::new(
             surface.config.width,
             surface.config.height,
@@ -138,8 +225,21 @@ impl ApplicationHandler for TestApp {
         // Cria a cena.
         let mut scene = Scene::new();
 
-        // Cria a geometria uma única vez.
+        // Compartilha a mesma geometria entre os três objetos.
         let cube_mesh = Arc::new(create_cube(&renderer.device));
+
+        // Cria os materiais.
+        let red_material = Arc::new(
+            Material::with_color(Vec4::new(1.0, 0.2, 0.2, 1.0))
+        );
+
+        let green_material = Arc::new(
+            Material::with_color(Vec4::new(0.2, 1.0, 0.2, 1.0))
+        );
+
+        let blue_material = Arc::new(
+            Material::with_color(Vec4::new(0.2, 0.4, 1.0, 1.0))
+        );
 
         // Cubo esquerdo.
         let mut left = Model::new();
@@ -149,8 +249,13 @@ impl ApplicationHandler for TestApp {
         scene.add(
             &renderer.device,
             &model_layout,
+            &material_layout,
+            &texture_layout,
             Arc::clone(&cube_mesh),
             left,
+            red_material,
+            &texture,
+            &sampler,
         );
 
         // Cubo central.
@@ -161,8 +266,13 @@ impl ApplicationHandler for TestApp {
         scene.add(
             &renderer.device,
             &model_layout,
+            &material_layout,
+            &texture_layout,
             Arc::clone(&cube_mesh),
             center,
+            green_material,
+            &texture,
+            &sampler,
         );
 
         // Cubo direito.
@@ -173,8 +283,13 @@ impl ApplicationHandler for TestApp {
         scene.add(
             &renderer.device,
             &model_layout,
+            &material_layout,
+            &texture_layout,
             cube_mesh,
             right,
+            blue_material,
+            &texture,
+            &sampler,
         );
 
         // Armazena os recursos.
@@ -186,8 +301,10 @@ impl ApplicationHandler for TestApp {
         self.camera_buffer = Some(camera_buffer);
         self.scene = Some(scene);
         self.model_layout = Some(model_layout);
+        self.material_layout = Some(material_layout);
+        self.light_buffer = Some(light_buffer);
 
-        println!("UZDoom-RS: Scene renderer initialized!");
+        println!("UZDoom-RS: Material renderer initialized!");
     }
 
     fn window_event(
@@ -223,17 +340,17 @@ impl ApplicationHandler for TestApp {
 
                 let elapsed = self.start_time.elapsed().as_secs_f32();
 
-                // Rotação independente dos três objetos.
+                // Rotação independente dos objetos.
                 for (index, object) in scene.objects.iter_mut().enumerate() {
                     let speed = 0.5 + index as f32 * 0.3;
 
-                    object.model.rotation = Quat::from_rotation_y(elapsed * speed)
+                    object.model.rotation =
+                        Quat::from_rotation_y(elapsed * speed)
                         * Quat::from_rotation_x(elapsed * speed * 0.6);
                 }
 
-                // Atualiza somente a câmera.
+                // Atualiza a câmera.
                 let mut camera_uniform = CameraUniform::new();
-
                 camera_uniform.update(camera.view_projection_matrix());
 
                 camera_buffer.update(
@@ -241,6 +358,7 @@ impl ApplicationHandler for TestApp {
                     &camera_uniform,
                 );
 
+                // Renderiza a cena.
                 match draw_scene(
                     &renderer.device,
                     &renderer.queue,
@@ -249,6 +367,7 @@ impl ApplicationHandler for TestApp {
                     scene,
                     &surface.depth_view,
                     &camera_buffer.bind_group,
+                    &self.light_buffer.as_ref().unwrap().bind_group,
                 ) {
                     DrawOutcome::Presented => {}
                     DrawOutcome::Skipped => {}
