@@ -2,5 +2,12 @@
 resolver = "2"
 
 members = [
-    "uzdoom-core"
+    "uzdoom-core",
+    "uzdoom-renderer",
+    "uzdoom-renderer-wgpu",
 ]
+
+[workspace.dependencies]
+wgpu = "31.0.1"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
