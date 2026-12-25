@@ -87,12 +87,12 @@
 #define OPTIONALWAD "game_support.pk3"
 
 // More stuff that needs to be different for derivatives.
-#define GAMENAME "UZDoom"
-#define WGAMENAME L"UZDoom"
-#define GAMENAMELOWERCASE "uzdoom"
-#define APPID "org.zdoom.UZDoom"
+#define GAMENAME "UZDoomRS"
+#define WGAMENAME L"UZDoomRS"
+#define GAMENAMELOWERCASE "uzdoomrs"
+#define APPID "org.zdoom.UZDoomRS"
 #define QUERYIWADDEFAULT true
-#define BUGS_URL "https://github.com/UZDoom/UZDoom/issues"
+#define BUGS_URL "https://github.com/reneeidklab/UZDoom-RS/issues"
 
 #define UPDATER_URL "https://zdoom.org/uzdoom-updates.php?r={}&f={}"
 #define UPDATER_URL_BACKUP "https://github.com/UZDoom/UZDoom/releases/{}/{}/{}"

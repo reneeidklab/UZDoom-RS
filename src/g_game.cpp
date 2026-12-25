@@ -19,6 +19,8 @@
 
 // HEADER FILES ------------------------------------------------------------
 
+#include "uzdoom_rs.h"
+
 #include <memory>
 #include <stdio.h>
 #include <string.h>
@@ -1234,6 +1236,8 @@ static void D_CheckCutsceneAdvance()
 //
 void G_Ticker ()
 {
+	UZDoomRS::Tick();
+
 	gamestate_t oldgamestate;
 
 	C_TickQueuedInputs();

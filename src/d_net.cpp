@@ -17,6 +17,8 @@
 **
 */
 
+#include "uzdoom_rs.h"
+
 #include <stddef.h>
 
 #define __STDC_FORMAT_MACROS

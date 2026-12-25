@@ -314,6 +314,9 @@ FARG_ADVANCED(devparm, "Deprecated", "",
 	" using -devparm was the only way to take screenshots. With " GAMENAME ", screenshot is just"
 	" another command, so -devparm serves no real purpose.");
 
+FARG_ADVANCED(wip, "Development", "",
+	"Prints a transparent WORK IN PROGRESS message.");
+
 FARG(rngseed, "", "", "",
 	"");
 FARG(compatmode, "", "", "",
@@ -343,6 +346,28 @@ void D_DoAnonStats();
 FString I_DetectOS();
 void UpdateGenericUI(bool cvar);
 void Local_Job_Init();
+
+// DRAW WIP OVERLAY --------------------------------------------------------
+
+static void DrawWIPOverlay()
+{
+	if (!Args->CheckParm(FArg_wip))
+		return;
+
+	FFont      *font = BigFont;
+	const char *text = "WORK IN PROGRESS";
+
+	int width  = twod->GetWidth();
+	int height = twod->GetHeight();
+
+	int textWidth  = font->StringWidth(text);
+	int textHeight = font->GetHeight();
+
+	int x = (width - textWidth) / 2;
+	int y = (height - textHeight) / 2;
+
+	DrawText(twod, font, CR_WHITE, x, y, text, DTA_Alpha, 0.25, TAG_DONE);
+}
 
 // MACROS ------------------------------------------------------------------
 
@@ -1133,6 +1158,8 @@ static void DrawOverlays()
 	DrawRateStuff();
 	if (!hud_toggled)
 		FStat::PrintStat (twod);
+
+	DrawWIPOverlay();
 }
 
 static void End2DAndUpdate()
@@ -1272,7 +1299,6 @@ STAT_OFF(rendergraph_center)
 	doBench--;
 	rendergraph_count--;
 }
-
 
 //==========================================================================
 //

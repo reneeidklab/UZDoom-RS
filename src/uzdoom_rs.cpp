@@ -29,6 +29,19 @@ namespace UZDoomRS
             uzrs_engine_get_tick_rate(EngineHandle));
     }
 
+    void Tick()
+    {
+        if (EngineHandle == nullptr)
+            return;
+
+        uzrs_engine_tick(EngineHandle);
+
+        if (uzrs_engine_get_tick_count(EngineHandle) % 350 == 0)
+        {
+            Printf("[UZDoom-RS] 350 ticks processed!\n");
+        }
+    }
+
     void Shutdown()
     {
         if (EngineHandle == nullptr)
@@ -38,5 +51,13 @@ namespace UZDoomRS
         EngineHandle = nullptr;
 
         Printf("[UZDoom-RS] Rust Core shutdown!\n");
+    }
+
+    uint64_t GetTickCount()
+    {
+        if (EngineHandle == nullptr)
+            return 0;
+
+        return uzrs_engine_get_tick_count(EngineHandle);
     }
 }

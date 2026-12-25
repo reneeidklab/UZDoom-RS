@@ -35,6 +35,7 @@ extern volatile sig_atomic_t gameloop_abort;
 EXTERN_CVAR(Bool, hud_toggled);
 void D_ToggleHud();
 
+EXTERN_FARG(wip);
 EXTERN_FARG(version);
 EXTERN_FARG(v);
 EXTERN_FARG(help);
