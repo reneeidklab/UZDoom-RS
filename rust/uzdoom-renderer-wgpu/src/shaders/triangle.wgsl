@@ -1,9 +1,16 @@
 struct CameraUniform {
-    mvp: mat4x4<f32>,
+    view_projection: mat4x4<f32>,
+};
+
+struct ModelUniform {
+    model: mat4x4<f32>,
 };
 
 @group(0) @binding(0)
 var<uniform> camera: CameraUniform;
+
+@group(1) @binding(0)
+var<uniform> object: ModelUniform;
 
 struct VertexInput {
     @location(0) position: vec3<f32>,
@@ -19,8 +26,11 @@ struct VertexOutput {
 fn vs_main(input: VertexInput) -> VertexOutput {
     var output: VertexOutput;
 
+    let world_position =
+        object.model * vec4<f32>(input.position, 1.0);
+
     output.position =
-        camera.mvp * vec4<f32>(input.position, 1.0);
+        camera.view_projection * world_position;
 
     output.color = input.color;
 

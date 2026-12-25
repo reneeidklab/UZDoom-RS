@@ -9,3 +9,7 @@ pub mod vertex;
 pub mod geometry;
 pub mod camera;
 pub mod camera_uniform;
+pub mod mesh;
+pub mod model;
+pub mod scene;
+pub mod model_uniform;

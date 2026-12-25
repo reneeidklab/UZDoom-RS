@@ -1,30 +1,67 @@
 use wgpu::*;
 
+pub fn create_camera_layout(
+    device: &Device,
+) -> BindGroupLayout {
+    create_uniform_layout(device, "UZDoom-RS Camera Layout")
+}
+
+pub fn create_model_layout(
+    device: &Device,
+) -> BindGroupLayout {
+    create_uniform_layout(device, "UZDoom-RS Model Layout")
+}
+
+fn create_uniform_layout(
+    device: &Device,
+    label: &str,
+) -> BindGroupLayout {
+    device.create_bind_group_layout(
+        &BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries: &[BindGroupLayoutEntry {
+                binding: 0,
+                visibility: ShaderStages::VERTEX,
+                ty: BindingType::Buffer {
+                    ty: BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        },
+    )
+}
+
 pub fn create_pipeline(
     device: &Device,
     format: TextureFormat,
     camera_layout: &BindGroupLayout,
+    model_layout: &BindGroupLayout,
 ) -> RenderPipeline {
     let shader = device.create_shader_module(
         ShaderModuleDescriptor {
-            label: Some("UZDoom-RS Triangle Shader"),
+            label: Some("UZDoom-RS Scene Shader"),
             source: ShaderSource::Wgsl(
                 include_str!("shaders/triangle.wgsl").into()
             ),
-        }
+        },
     );
 
     let layout = device.create_pipeline_layout(
         &PipelineLayoutDescriptor {
             label: Some("UZDoom-RS Pipeline Layout"),
-            bind_group_layouts: &[Some(camera_layout)],
+            bind_group_layouts: &[
+                Some(camera_layout),
+                Some(model_layout),
+            ],
             immediate_size: 0,
-        }
+        },
     );
 
     device.create_render_pipeline(
         &RenderPipelineDescriptor {
-            label: Some("UZDoom-RS Triangle Pipeline"),
+            label: Some("UZDoom-RS Scene Pipeline"),
             layout: Some(&layout),
 
             vertex: VertexState {
@@ -58,26 +95,6 @@ pub fn create_pipeline(
             multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
-        }
-    )
-}
-
-pub fn create_camera_layout(
-    device: &wgpu::Device,
-) -> wgpu::BindGroupLayout {
-    device.create_bind_group_layout(
-        &wgpu::BindGroupLayoutDescriptor {
-            label: Some("UZDoom-RS Camera Layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
         },
     )
 }

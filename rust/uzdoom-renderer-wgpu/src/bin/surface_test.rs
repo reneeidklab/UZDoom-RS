@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Instant;
-use glam::Mat4;
+
+use glam::{Quat, Vec3};
 
 use winit::{
     application::ApplicationHandler,
@@ -12,18 +13,21 @@ use winit::{
 use uzdoom_renderer_wgpu::{
     renderer::WgpuRenderer,
     surface::WgpuSurface,
-    pipeline::create_pipeline,
-    draw::{draw_triangle, DrawOutcome},
-    geometry::Geometry,
+    pipeline::{
+        create_pipeline,
+        create_camera_layout,
+        create_model_layout,
+    },
+    draw::{draw_scene, DrawOutcome},
     vertex::Vertex,
     camera::Camera,
     camera_uniform::{CameraBuffer, CameraUniform},
-    pipeline::create_camera_layout,
+    mesh::Mesh,
+    model::Model,
+    scene::Scene,
 };
 
-fn create_cube(
-    device: &wgpu::Device,
-) -> Geometry {
+fn create_cube(device: &wgpu::Device) -> Mesh {
     let vertices = [
         Vertex { position: [-0.8, -0.8,  0.8], color: [1.0, 0.0, 0.0] },
         Vertex { position: [ 0.8, -0.8,  0.8], color: [0.0, 1.0, 0.0] },
@@ -37,26 +41,15 @@ fn create_cube(
     ];
 
     let indices: [u16; 36] = [
-        // Frente
         0, 1, 2, 0, 2, 3,
-
-        // Trás
         5, 4, 7, 5, 7, 6,
-
-        // Esquerda
         4, 0, 3, 4, 3, 7,
-
-        // Direita
         1, 5, 6, 1, 6, 2,
-
-        // Topo
         3, 2, 6, 3, 6, 7,
-
-        // Base
         4, 5, 1, 4, 1, 0,
     ];
 
-    Geometry::new(device, &vertices, &indices)
+    Mesh::new(device, &vertices, &indices)
 }
 
 struct TestApp {
@@ -64,7 +57,8 @@ struct TestApp {
     renderer: Option<WgpuRenderer>,
     surface: Option<WgpuSurface>,
     pipeline: Option<wgpu::RenderPipeline>,
-    geometry: Option<Geometry>,
+    scene: Option<Scene>,
+    model_layout: Option<wgpu::BindGroupLayout>,
     camera: Option<Camera>,
     camera_buffer: Option<CameraBuffer>,
     start_time: Instant,
@@ -77,7 +71,8 @@ impl TestApp {
             renderer: None,
             surface: None,
             pipeline: None,
-            geometry: None,
+            scene: None,
+            model_layout: None,
             camera: None,
             camera_buffer: None,
             start_time: Instant::now(),
@@ -95,10 +90,8 @@ impl ApplicationHandler for TestApp {
             event_loop
                 .create_window(
                     Window::default_attributes()
-                        .with_title("UZDoom-RS Triangle Test")
-                        .with_inner_size(
-                            winit::dpi::PhysicalSize::new(1280, 720)
-                        ),
+                        .with_title("UZDoom-RS Scene Test")
+                        .with_inner_size(winit::dpi::PhysicalSize::new(1280, 720)),
                 )
                 .expect("Failed to create window")
         );
@@ -115,11 +108,13 @@ impl ApplicationHandler for TestApp {
         .expect("Surface initialization failed");
 
         let camera_layout = create_camera_layout(&renderer.device);
+        let model_layout = create_model_layout(&renderer.device);
 
         let pipeline = create_pipeline(
             &renderer.device,
             surface.config.format,
             &camera_layout,
+            &model_layout,
         );
 
         let camera = Camera::new(
@@ -133,46 +128,66 @@ impl ApplicationHandler for TestApp {
         );
 
         let mut camera_uniform = CameraUniform::new();
-
-        camera_uniform.update(
-            camera.view_projection_matrix(),
-        );
+        camera_uniform.update(camera.view_projection_matrix());
 
         camera_buffer.update(
             &renderer.queue,
             &camera_uniform,
         );
 
-        let vertices = [
-            Vertex {
-                position: [0.0, 0.5, 0.0],
-                color: [1.0, 0.0, 0.0],
-            },
-            Vertex {
-                position: [-0.5, -0.5, 0.0],
-                color: [0.0, 1.0, 0.0],
-            },
-            Vertex {
-                position: [0.5, -0.5, 0.0],
-                color: [0.0, 0.0, 1.0],
-            },
-        ];
+        // Cria a cena.
+        let mut scene = Scene::new();
 
-        let indices: [u16; 3] = [
-            0, 1, 2,
-        ];
+        // Cria a geometria uma única vez.
+        let cube_mesh = Arc::new(create_cube(&renderer.device));
 
-        let geometry = create_cube(&renderer.device);
+        // Cubo esquerdo.
+        let mut left = Model::new();
+        left.position = Vec3::new(-2.0, 0.0, 0.0);
+        left.scale = Vec3::splat(0.65);
 
+        scene.add(
+            &renderer.device,
+            &model_layout,
+            Arc::clone(&cube_mesh),
+            left,
+        );
+
+        // Cubo central.
+        let mut center = Model::new();
+        center.position = Vec3::ZERO;
+        center.scale = Vec3::splat(0.8);
+
+        scene.add(
+            &renderer.device,
+            &model_layout,
+            Arc::clone(&cube_mesh),
+            center,
+        );
+
+        // Cubo direito.
+        let mut right = Model::new();
+        right.position = Vec3::new(2.0, 0.0, 0.0);
+        right.scale = Vec3::splat(0.65);
+
+        scene.add(
+            &renderer.device,
+            &model_layout,
+            cube_mesh,
+            right,
+        );
+
+        // Armazena os recursos.
         self.window = Some(window);
         self.renderer = Some(renderer);
         self.surface = Some(surface);
         self.pipeline = Some(pipeline);
-        self.geometry = Some(geometry);
         self.camera = Some(camera);
         self.camera_buffer = Some(camera_buffer);
+        self.scene = Some(scene);
+        self.model_layout = Some(model_layout);
 
-        println!("UZDoom-RS: Triangle renderer initialized!");
+        println!("UZDoom-RS: Scene renderer initialized!");
     }
 
     fn window_event(
@@ -191,16 +206,16 @@ impl ApplicationHandler for TestApp {
                     Some(renderer),
                     Some(surface),
                     Some(pipeline),
-                    Some(geometry),
                     Some(camera),
                     Some(camera_buffer),
+                    Some(scene),
                 ) = (
                     &self.renderer,
                     &self.surface,
                     &self.pipeline,
-                    &self.geometry,
                     &self.camera,
                     &self.camera_buffer,
+                    &mut self.scene,
                 )
                 else {
                     return;
@@ -208,35 +223,40 @@ impl ApplicationHandler for TestApp {
 
                 let elapsed = self.start_time.elapsed().as_secs_f32();
 
-                let rotation = Mat4::from_rotation_y(elapsed * 0.8)
-                    * Mat4::from_rotation_x(elapsed * 0.5);
+                // Rotação independente dos três objetos.
+                for (index, object) in scene.objects.iter_mut().enumerate() {
+                    let speed = 0.5 + index as f32 * 0.3;
 
-                let model = rotation;
+                    object.model.rotation = Quat::from_rotation_y(elapsed * speed)
+                        * Quat::from_rotation_x(elapsed * speed * 0.6);
+                }
 
-                let mvp = camera.view_projection_matrix() * model;
-
+                // Atualiza somente a câmera.
                 let mut camera_uniform = CameraUniform::new();
 
-                camera_uniform.update(mvp);
+                camera_uniform.update(camera.view_projection_matrix());
 
                 camera_buffer.update(
                     &renderer.queue,
                     &camera_uniform,
                 );
 
-                match draw_triangle(
+                match draw_scene(
                     &renderer.device,
                     &renderer.queue,
                     &surface.surface,
                     pipeline,
-                    geometry,
+                    scene,
                     &surface.depth_view,
                     &camera_buffer.bind_group,
                 ) {
                     DrawOutcome::Presented => {}
                     DrawOutcome::Skipped => {}
                     DrawOutcome::Reconfigure => {
-                        surface.surface.configure(&renderer.device, &surface.config);
+                        surface.surface.configure(
+                            &renderer.device,
+                            &surface.config,
+                        );
                     }
                 }
             }
