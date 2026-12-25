@@ -1,6 +1,11 @@
 
 use std::ffi::c_void;
 
+pub mod engine;
+pub mod systems;
+
+use engine::UzrsEngine;
+
 const DEFAULT_TICK_RATE: u32 = 35;
 
 #[repr(C)]
@@ -8,61 +13,27 @@ pub struct UzrsEngineConfig {
     pub tick_rate: u32,
 }
 
-pub struct UzrsEngine {
-    tick_rate: u32,
-    tick_count: u64,
-    initialized: bool,
-}
-
-impl UzrsEngine {
-    fn new(config: &UzrsEngineConfig) -> Self {
-        Self {
-            tick_rate: match config.tick_rate {
-                0 => DEFAULT_TICK_RATE,
-                rate => rate.clamp(1, 1000),
-            },
-            tick_count: 0,
-            initialized: true,
-        }
-    }
-}
-
 #[no_mangle]
 pub extern "C" fn uzrs_engine_create(
     config: *const UzrsEngineConfig,
 ) -> *mut c_void {
-    let default_config = UzrsEngineConfig {
-        tick_rate: DEFAULT_TICK_RATE,
-    };
-
-    let config = if config.is_null() {
-        &default_config
+    let tick_rate = if config.is_null() {
+        DEFAULT_TICK_RATE
     } else {
-        unsafe { &*config }
+        unsafe { (*config).tick_rate }
     };
 
-    let engine = Box::new(UzrsEngine::new(config));
-
-    Box::into_raw(engine) as *mut c_void
+    Box::into_raw(Box::new(UzrsEngine::new(tick_rate))) as *mut c_void
 }
 
 #[no_mangle]
-pub extern "C" fn uzrs_engine_tick(
-    handle: *mut c_void,
-) -> bool {
+pub extern "C" fn uzrs_engine_tick(handle: *mut c_void) -> bool {
     if handle.is_null() {
         return false;
     }
 
-    let engine = unsafe {
-        &mut *(handle as *mut UzrsEngine)
-    };
-
-    if !engine.initialized {
-        return false;
-    }
-
-    engine.tick_count += 1;
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
+    engine.tick();
 
     true
 }
@@ -75,11 +46,8 @@ pub extern "C" fn uzrs_engine_get_tick_count(
         return 0;
     }
 
-    let engine = unsafe {
-        &*(handle as *const UzrsEngine)
-    };
-
-    engine.tick_count
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
+    engine.diagnostics.get_total_ticks()
 }
 
 #[no_mangle]
@@ -90,17 +58,60 @@ pub extern "C" fn uzrs_engine_get_tick_rate(
         return 0;
     }
 
-    let engine = unsafe {
-        &*(handle as *const UzrsEngine)
-    };
-
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
     engine.tick_rate
 }
 
 #[no_mangle]
-pub extern "C" fn uzrs_engine_destroy(
-    handle: *mut c_void,
-) {
+pub extern "C" fn uzrs_jobs_submit(
+    handle: *const c_void,
+    callback: Option<extern "C" fn(*mut c_void)>,
+    user_data: *mut c_void,
+) -> bool {
+    if handle.is_null() {
+        return false;
+    }
+
+    let Some(callback) = callback else {
+        return false;
+    };
+
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
+
+    // Converte o ponteiro em um valor Send para transportar
+    // o endereço até a thread responsável pelo job.
+    let user_data = user_data as usize;
+
+    engine.jobs.submit(move || {
+        callback(user_data as *mut c_void);
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn uzrs_jobs_wait_idle(handle: *const c_void) {
+    if handle.is_null() {
+        return;
+    }
+
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
+    engine.jobs.wait_idle();
+}
+
+#[no_mangle]
+pub extern "C" fn uzrs_jobs_get_worker_count(
+    handle: *const c_void,
+) -> u32 {
+    if handle.is_null() {
+        return 0;
+    }
+
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
+
+    engine.jobs.worker_count().min(u32::MAX as usize) as u32
+}
+
+#[no_mangle]
+pub extern "C" fn uzrs_engine_destroy(handle: *mut c_void) {
     if handle.is_null() {
         return;
     }

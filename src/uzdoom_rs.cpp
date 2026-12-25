@@ -60,4 +60,32 @@ namespace UZDoomRS
 
         return uzrs_engine_get_tick_count(EngineHandle);
     }
+
+    bool SubmitJob(UzrsJobCallback callback, void* userData)
+    {
+        if (EngineHandle == nullptr)
+            return false;
+
+        return uzrs_jobs_submit(
+            EngineHandle,
+            callback,
+            userData
+        );
+    }
+
+    void WaitForJobs()
+    {
+        if (EngineHandle == nullptr)
+            return;
+
+        uzrs_jobs_wait_idle(EngineHandle);
+    }
+
+    uint32_t GetWorkerCount()
+    {
+        if (EngineHandle == nullptr)
+            return 0;
+
+        return uzrs_jobs_get_worker_count(EngineHandle);
+    }
 }

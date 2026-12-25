@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+using UzrsJobCallback = void (*)(void*);
 
 namespace UZDoomRS
 {
@@ -8,4 +9,8 @@ namespace UZDoomRS
     void Shutdown();
 
     uint64_t GetTickCount();
+
+    bool SubmitJob(UzrsJobCallback callback, void* userData);
+    void WaitForJobs();
+    uint32_t GetWorkerCount();
 }

@@ -24,6 +24,18 @@ uint32_t uzrs_engine_get_tick_rate(
     const void* handle
 );
 
+typedef void (*UzrsJobCallback)(void* user_data);
+
+bool uzrs_jobs_submit(
+    const void* handle,
+    UzrsJobCallback callback,
+    void* user_data
+);
+
+void uzrs_jobs_wait_idle(const void* handle);
+
+uint32_t uzrs_jobs_get_worker_count(const void* handle);
+
 void uzrs_engine_destroy(void* handle);
 
 #ifdef __cplusplus
