@@ -138,6 +138,24 @@ void StartGameDirect(bool hasPlayerClass, bool randomPlayerClass, PClassActor * 
 	}
 }
 
+// Starts a new game from ACS while the title map is active. This follows the
+// same deferred startup path as confirming the New Game menu, using the first
+// available episode and the configured default skill.
+static void SimNewGame()
+{
+	if (gamestate != GS_TITLELEVEL || netgame || AllEpisodes.Size() == 0)
+	{
+		return;
+	}
+
+	FNewGameStartup startup;
+	startup.hasPlayerClass = false;
+	startup.Episode = 0;
+	startup.Skill = DefaultSkill;
+	G_DeferedInitNew(&startup);
+	M_ClearMenus();
+}
+
 DEFINE_ACTION_FUNCTION_NATIVE(DMenu, StartGameDirect, StartGameDirect)
 {
 	PARAM_PROLOGUE;
@@ -147,6 +165,13 @@ DEFINE_ACTION_FUNCTION_NATIVE(DMenu, StartGameDirect, StartGameDirect)
 	PARAM_INT(Episode);
 	PARAM_INT(Skill);
 	StartGameDirect(hasPlayerClass, randomPlayerClass, playerClass, Episode, Skill);
+	return 0;
+}
+
+DEFINE_ACTION_FUNCTION_NATIVE(DMenu, SimNewGame, SimNewGame)
+{
+	PARAM_PROLOGUE;
+	SimNewGame();
 	return 0;
 }
 

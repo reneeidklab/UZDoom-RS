@@ -25,6 +25,7 @@
 extend class Menu
 {
 	static native void StartGameDirect(bool hasPlayerClass, bool randomPlayerClass, Class<PlayerPawn> playerClass, int Episode, int Skill);
+	static native void SimNewGame();
 }
 
 class PlayerMenu : ListMenu
