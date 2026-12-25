@@ -417,3 +417,57 @@ pub extern "C" fn uzrs_job_handle_destroy(
         drop(Box::from_raw(job as *mut JobHandle));
     }
 }
+
+#[no_mangle]
+pub extern "C" fn uzrs_engine_begin_tick(handle: *const c_void) {
+    if handle.is_null() {
+        return;
+    }
+
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
+    engine.begin_tick();
+}
+
+#[no_mangle]
+pub extern "C" fn uzrs_engine_end_tick(handle: *const c_void) {
+    if handle.is_null() {
+        return;
+    }
+
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
+    engine.end_tick();
+}
+
+#[repr(C)]
+pub struct UzrsTickStatistics {
+    pub last_ns: u64,
+    pub average_ns: u64,
+    pub min_ns: u64,
+    pub max_ns: u64,
+    pub samples: u64,
+}
+
+#[no_mangle]
+pub extern "C" fn uzrs_engine_get_tick_statistics(
+    handle: *const c_void,
+    output: *mut UzrsTickStatistics,
+) -> bool {
+    if handle.is_null() || output.is_null() {
+        return false;
+    }
+
+    let engine = unsafe { &*(handle as *const UzrsEngine) };
+    let stats = engine.diagnostics.get_tick_statistics();
+
+    unsafe {
+        *output = UzrsTickStatistics {
+            last_ns: stats.last_ns,
+            average_ns: stats.average_ns,
+            min_ns: stats.min_ns,
+            max_ns: stats.max_ns,
+            samples: stats.samples as u64,
+        };
+    }
+
+    true
+}

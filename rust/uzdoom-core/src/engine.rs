@@ -1,3 +1,4 @@
+
 use crate::systems::diagnostics::Diagnostics;
 use crate::systems::jobs::JobSystem;
 
@@ -26,5 +27,13 @@ impl UzrsEngine {
 
     pub fn tick(&self) {
         self.diagnostics.tick();
+    }
+
+    pub fn begin_tick(&self) {
+        self.diagnostics.begin_tick();
+    }
+
+    pub fn end_tick(&self) {
+        self.diagnostics.end_tick();
     }
 }

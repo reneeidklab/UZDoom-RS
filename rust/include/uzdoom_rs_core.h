@@ -6,6 +6,23 @@
 extern "C" {
 #endif
 
+typedef struct UzrsTickStatistics
+{
+    uint64_t last_ns;
+    uint64_t average_ns;
+    uint64_t min_ns;
+    uint64_t max_ns;
+    uint64_t samples;
+} UzrsTickStatistics;
+
+void uzrs_engine_begin_tick(const void* handle);
+void uzrs_engine_end_tick(const void* handle);
+
+bool uzrs_engine_get_tick_statistics(
+    const void* handle,
+    UzrsTickStatistics* output
+);
+
 void* uzrs_job_group_create();
 
 void uzrs_job_group_destroy(void* group);

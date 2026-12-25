@@ -1236,7 +1236,7 @@ static void D_CheckCutsceneAdvance()
 //
 void G_Ticker ()
 {
-	UZDoomRS::Tick();
+	UZDoomRS::BeginTick();
 
 	gamestate_t oldgamestate;
 
@@ -1400,6 +1400,8 @@ void G_Ticker ()
 	default:
 		break;
 	}
+
+	UZDoomRS::EndTick();
 }
 
 
