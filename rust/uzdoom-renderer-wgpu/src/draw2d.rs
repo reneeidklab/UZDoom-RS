@@ -1,14 +1,19 @@
-//! Renderer 2D do backend wgpu.
+//! Renderer 2D e 3D do backend wgpu.
 //!
 //! O C++ registra buffers e texturas, e grava comandos de desenho indexados
-//! durante o `Draw2D` da UZDoom. `render` executa todos os comandos pendentes
-//! num único render pass, com a cor de limpeza do frame.
+//! durante a UZDoom. Cada comando guarda o estado de profundidade e o limiar
+//! de alpha que estavam ativos quando foi gravado. `render` executa todos os
+//! comandos pendentes num único render pass por etapa, com a cor de limpeza.
 
 use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
-/// Bytes da matriz de projeção de cada comando (mat4x4<f32>).
-const PROJECTION_BYTES: u64 = 128;
+/// Bytes do uniform por comando: matriz de projeção + view (128) e limiar de alpha (16).
+const PROJECTION_BYTES: u64 = 208;
+/// Offset da matriz de modelo dentro do uniform (depois do limiar, alinhado a 16).
+const MODEL_OFFSET: usize = 144;
+/// Bytes ocupados pelas duas matrizes 4x4 no início do uniform.
+const MATRIX_BYTES: usize = 128;
 /// Passo do offset dinâmico do uniform (alinhamento típico do wgpu).
 const UNIFORM_SLOT_BYTES: u64 = 256;
 const INITIAL_SLOTS: u64 = 256;
@@ -110,6 +115,71 @@ impl BlendMode {
     }
 }
 
+/// Estado 3D capturado por comando. Os campos seguem a engine:
+/// `depth_func` usa EDepthFunc (0 = Less, 1 = LEqual, 2 = Always).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct RenderState3D {
+    pub depth_test: bool,
+    pub depth_write: bool,
+    pub depth_func: u32,
+    pub alpha_threshold: f32,
+    /// Matriz de modelo (16 floats, coluna). Identidade para mundo e sprites.
+    pub model: [f32; 16],
+}
+
+impl Default for RenderState3D {
+    fn default() -> Self {
+        Self {
+            depth_test: true,
+            depth_write: true,
+            depth_func: 0,
+            alpha_threshold: 0.5,
+            model: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        }
+    }
+}
+
+impl RenderState3D {
+    /// Escrita efetiva: a GL só escreve profundidade com o teste ligado.
+    fn writes(&self) -> bool {
+        self.depth_test && self.depth_write
+    }
+
+    /// Índice da função de comparação efetiva (0 Less, 1 LEqual, 2 Always).
+    fn compare_index(&self) -> u8 {
+        if !self.depth_test {
+            return 2;
+        }
+        match self.depth_func {
+            1 => 1,
+            2 => 2,
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Kind3D {
+    World,
+    Strip,
+    Model,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct PipeKey3D {
+    kind: Kind3D,
+    writes: bool,
+    compare: u8,
+}
+
+fn compare_from_index(index: u8) -> wgpu::CompareFunction {
+    match index {
+        1 => wgpu::CompareFunction::LessEqual,
+        2 => wgpu::CompareFunction::Always,
+        _ => wgpu::CompareFunction::Less,
+    }
+}
+
 /// Um desenho indexado de triângulos.
 pub struct DrawCommand {
     pub vertex_buffer: u32,
@@ -142,9 +212,11 @@ struct GpuTexture {
 pub struct Renderer2D {
     alpha_pipeline: wgpu::RenderPipeline,
     additive_pipeline: wgpu::RenderPipeline,
-    world_pipeline: wgpu::RenderPipeline,
-    world_strip_pipeline: wgpu::RenderPipeline,
-    model_pipeline: wgpu::RenderPipeline,
+    /// Pipelines 3D criados sob demanda para cada combinação de estado.
+    pipelines_3d: HashMap<PipeKey3D, wgpu::RenderPipeline>,
+    pipeline_layout: wgpu::PipelineLayout,
+    world_shader: wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
     uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -159,6 +231,10 @@ pub struct Renderer2D {
     retired_textures: HashMap<u32, GpuTexture>,
     next_id: u32,
     commands: Vec<DrawCommand>,
+    /// Estado 3D de cada comando pendente (mesmo índice de `commands`).
+    command_states: Vec<RenderState3D>,
+    /// Estado atual, copiado para cada comando ao ser registrado.
+    state: RenderState3D,
 }
 
 impl Renderer2D {
@@ -171,7 +247,8 @@ impl Renderer2D {
             label: Some("UZDoom-RS 2D Uniform Layout"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                // Vertex e fragment: o fragment lê o limiar de alpha do mesmo uniform (discard no draw3d).
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: true,
@@ -244,9 +321,6 @@ impl Renderer2D {
             label: Some("UZDoom-RS 3D Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/draw3d.wgsl").into()),
         });
-        let world_pipeline = make_world_pipeline(device, &world_shader, &pipeline_layout, format);
-        let world_strip_pipeline = make_world_strip_pipeline(device, &world_shader, &pipeline_layout, format);
-        let model_pipeline = make_model_pipeline(device, &world_shader, &pipeline_layout, format);
 
         let uniform_capacity = UNIFORM_SLOT_BYTES * INITIAL_SLOTS;
         let uniform_buffer = make_uniform_buffer(device, uniform_capacity);
@@ -268,9 +342,10 @@ impl Renderer2D {
         Self {
             alpha_pipeline,
             additive_pipeline,
-            world_pipeline,
-            world_strip_pipeline,
-            model_pipeline,
+            pipelines_3d: HashMap::new(),
+            pipeline_layout,
+            world_shader,
+            format,
             uniform_layout,
             texture_layout,
             sampler,
@@ -283,6 +358,8 @@ impl Renderer2D {
             retired_textures: HashMap::new(),
             next_id: 1,
             commands: Vec::new(),
+            command_states: Vec::new(),
+            state: RenderState3D::default(),
         }
     }
 
@@ -352,13 +429,34 @@ impl Renderer2D {
         }
     }
 
+    /// Atualiza o estado 3D usado pelos próximos comandos.
+    pub fn set_render_state(
+        &mut self,
+        depth_test: bool,
+        depth_write: bool,
+        depth_func: u32,
+        alpha_threshold: f32,
+        model: [f32; 16],
+    ) {
+        self.state = RenderState3D {
+            depth_test,
+            depth_write,
+            depth_func,
+            model,
+            // Limiar inválido (NaN ou fora de 0..1) descartaria todo o 3D: usa o padrão.
+            alpha_threshold: if alpha_threshold.is_finite() { alpha_threshold.clamp(0.0, 1.0) } else { 0.5 },
+        };
+    }
+
     pub fn push_command(&mut self, command: DrawCommand) {
         self.commands.push(command);
+        self.command_states.push(self.state);
     }
 
     /// Descarta os comandos do frame sem desenhar (superfície indisponível).
     pub fn clear_commands(&mut self) {
         self.commands.clear();
+        self.command_states.clear();
     }
 
     pub fn pending_commands(&self) -> usize {
@@ -374,6 +472,36 @@ impl Renderer2D {
         ]
     }
 
+    fn build_3d(&self, device: &wgpu::Device, key: PipeKey3D) -> wgpu::RenderPipeline {
+        let func = compare_from_index(key.compare);
+        match key.kind {
+            Kind3D::World => make_world_pipeline(
+                device,
+                &self.world_shader,
+                &self.pipeline_layout,
+                self.format,
+                key.writes,
+                func,
+            ),
+            Kind3D::Strip => make_world_strip_pipeline(
+                device,
+                &self.world_shader,
+                &self.pipeline_layout,
+                self.format,
+                key.writes,
+                func,
+            ),
+            Kind3D::Model => make_model_pipeline(
+                device,
+                &self.world_shader,
+                &self.pipeline_layout,
+                self.format,
+                key.writes,
+                func,
+            ),
+        }
+    }
+
     /// Executa os comandos pendentes em `target`, com limpeza `clear`.
     pub fn render(
         &mut self,
@@ -385,6 +513,7 @@ impl Renderer2D {
         depth_view: &wgpu::TextureView,
     ) {
         let commands = std::mem::take(&mut self.commands);
+        let states = std::mem::take(&mut self.command_states);
         let (width, height) = surface_size;
 
         let needed = commands.len() as u64 * UNIFORM_SLOT_BYTES;
@@ -406,8 +535,28 @@ impl Renderer2D {
                     let at = base + i * 4;
                     bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
                 }
+                let threshold_at = base + MATRIX_BYTES;
+                bytes[threshold_at..threshold_at + 4]
+                    .copy_from_slice(&states[slot].alpha_threshold.to_ne_bytes());
+                let model_at = base + MODEL_OFFSET;
+                for (i, value) in states[slot].model.iter().enumerate() {
+                    let at = model_at + i * 4;
+                    bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+                }
             }
             queue.write_buffer(&self.uniform_buffer, 0, &bytes);
+        }
+
+        // Garante que todo pipeline 3D necessário exista antes de gravar o pass.
+        for (i, command) in commands.iter().enumerate() {
+            if !command.is_3d {
+                continue;
+            }
+            let key = pipe_key_for(command, &states[i]);
+            if !self.pipelines_3d.contains_key(&key) {
+                let pipeline = self.build_3d(device, key);
+                self.pipelines_3d.insert(key, pipeline);
+            }
         }
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -420,6 +569,7 @@ impl Renderer2D {
         let retired_buffers = &self.retired_buffers;
         let textures = &self.textures;
         let retired_textures = &self.retired_textures;
+        let pipelines_3d = &self.pipelines_3d;
         let find_buffer = |id: u32| buffers.get(&id).or_else(|| retired_buffers.get(&id));
         let find_texture = |id: u32| textures.get(&id).or_else(|| retired_textures.get(&id));
 
@@ -454,6 +604,12 @@ impl Renderer2D {
                 };
                 let Some(vertices) = find_buffer(command.vertex_buffer) else { continue; };
                 let indices = if command.indexed { find_buffer(command.index_buffer) } else { None };
+                if let Some(ib) = indices {
+                    // Desenho fora do buffer de índices invalidaria o frame inteiro (tela preta).
+                    if (command.index_offset as u64 + command.index_count as u64) * 4 > ib.size {
+                        continue;
+                    }
+                }
                 if command.indexed && indices.is_none() {
                     continue;
                 }
@@ -463,14 +619,16 @@ impl Renderer2D {
                     continue;
                 };
 
-                pass.set_pipeline(if command.is_3d {
-                    if command.model_vertex { &self.model_pipeline } else if command.indexed { &self.world_pipeline } else if command.strip { &self.world_strip_pipeline } else { &self.world_pipeline }
+                if command.is_3d {
+                    let key = pipe_key_for(command, &states[slot]);
+                    let Some(pipeline) = pipelines_3d.get(&key) else { continue; };
+                    pass.set_pipeline(pipeline);
                 } else {
-                    match command.blend {
+                    pass.set_pipeline(match command.blend {
                         BlendMode::Alpha => &self.alpha_pipeline,
                         BlendMode::Additive => &self.additive_pipeline,
-                    }
-                });
+                    });
+                }
                 pass.set_bind_group(
                     0,
                     &self.uniform_bind_group,
@@ -518,6 +676,26 @@ impl Renderer2D {
         // O submit já referencia esses recursos; agora podem ser liberados.
         self.retired_buffers.clear();
         self.retired_textures.clear();
+    }
+}
+
+fn kind_for(command: &DrawCommand) -> Kind3D {
+    if command.model_vertex {
+        Kind3D::Model
+    } else if command.indexed {
+        Kind3D::World
+    } else if command.strip {
+        Kind3D::Strip
+    } else {
+        Kind3D::World
+    }
+}
+
+fn pipe_key_for(command: &DrawCommand, state: &RenderState3D) -> PipeKey3D {
+    PipeKey3D {
+        kind: kind_for(command),
+        writes: state.writes(),
+        compare: state.compare_index(),
     }
 }
 
@@ -584,8 +762,56 @@ fn make_pipeline(
     })
 }
 
-fn make_model_pipeline(device:&wgpu::Device, shader:&wgpu::ShaderModule, layout:&wgpu::PipelineLayout, format:wgpu::TextureFormat)->wgpu::RenderPipeline {
- device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("UZDoom-RS MD3 Pipeline"),layout:Some(layout),vertex:wgpu::VertexState{module:shader,entry_point:Some("vs_model"),compilation_options:wgpu::PipelineCompilationOptions::default(),buffers:&[Some(wgpu::VertexBufferLayout{array_stride:44,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32]})]},fragment:Some(wgpu::FragmentState{module:shader,entry_point:Some("fs_main"),compilation_options:wgpu::PipelineCompilationOptions::default(),targets:&[Some(wgpu::ColorTargetState{format,blend:Some(ALPHA_BLEND),write_mask:wgpu::ColorWrites::ALL})]}),primitive:wgpu::PrimitiveState::default(),depth_stencil:None,multisample:wgpu::MultisampleState::default(),multiview_mask:None,cache:None})
+/// Estado de profundidade de um pipeline 3D. Usa sempre Depth24Plus, o mesmo
+/// formato do depth buffer do render pass.
+fn depth_stencil_for(writes: bool, func: wgpu::CompareFunction) -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: wgpu::TextureFormat::Depth24Plus,
+        depth_write_enabled: Some(writes),
+        depth_compare: Some(func),
+        stencil: wgpu::StencilState::default(),
+        bias: wgpu::DepthBiasState::default(),
+    }
+}
+
+fn make_model_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    writes: bool,
+    func: wgpu::CompareFunction,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("UZDoom-RS MD3 Pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_model"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            // FModelVertex: pos (0), uv (12), packedNormal (20), 44 bytes no total.
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 44,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(ALPHA_BLEND),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(depth_stencil_for(writes, func)),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 fn make_world_pipeline(
@@ -593,6 +819,8 @@ fn make_world_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
+    writes: bool,
+    func: wgpu::CompareFunction,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("UZDoom-RS 3D Pipeline"), layout: Some(layout),
@@ -605,7 +833,8 @@ fn make_world_pipeline(
         fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend: Some(ALPHA_BLEND), write_mask: wgpu::ColorWrites::ALL })] }),
-        primitive: wgpu::PrimitiveState::default(), depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth24Plus, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: wgpu::StencilState::default(), bias: wgpu::DepthBiasState::default() }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(depth_stencil_for(writes, func)),
         multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     })
 }
@@ -615,6 +844,8 @@ fn make_world_strip_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
+    writes: bool,
+    func: wgpu::CompareFunction,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("UZDoom-RS 3D Strip Pipeline"), layout: Some(layout),
@@ -628,7 +859,8 @@ fn make_world_strip_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend: Some(ALPHA_BLEND), write_mask: wgpu::ColorWrites::ALL })] }),
         primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, cull_mode: None, ..Default::default() },
-        depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth24Plus, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: wgpu::StencilState::default(), bias: wgpu::DepthBiasState::default() }), multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
+        depth_stencil: Some(depth_stencil_for(writes, func)),
+        multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     })
 }
 
@@ -650,7 +882,7 @@ fn make_uniform_buffer(device: &wgpu::Device, capacity: u64) -> wgpu::Buffer {
     })
 }
 
-/// Com offset dinâmico, o binding precisa ter tamanho fixo (a matriz),
+/// Com offset dinâmico, o binding precisa ter tamanho fixo (matrizes + limiar),
 /// senão a faixa passa do fim do buffer.
 fn make_uniform_bind_group(
     device: &wgpu::Device,

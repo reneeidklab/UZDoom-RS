@@ -52,6 +52,8 @@ public:
 
 private:
 	uint32_t CurrentTextureId();
+	// Envia ao Rust o estado de profundidade e alpha atuais antes de um desenho 3D.
+	void SyncRenderState();
 
 	WgpuFfiContext* mCtx;
 	float mProjection[32];
@@ -62,4 +64,8 @@ private:
 	// esses draws evita enviar um layout 40-byte para o pipeline 2D.
 	uint32_t mSkipped3D = 0;
 	bool mWorldRenderingReady = false;
+	// Estado de profundidade e alpha, aplicado pelos setters da engine.
+	bool mDepthTest = true;
+	bool mDepthWrite = true;
+	int mDepthFunc = 0; // EDepthFunc: 0 Less, 1 LEqual, 2 Always
 };

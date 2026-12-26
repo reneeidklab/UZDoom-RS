@@ -26,6 +26,27 @@ impl Md3Animator {
         let alpha=(self.time*self.fps).fract(); self.model.frames[a].iter().zip(&self.model.frames[next]).map(|(x,y)| Vertex { position: lerp3(x.position,y.position,alpha), color:x.color, uv:x.uv, normal:normalize3(lerp3(x.normal,y.normal,alpha)) }).collect()
     }
 }
+/// Converte vértices para o layout de FModelVertex (44 bytes), que é o que o
+/// pipeline de modelo espera: posição (0), uv (12), packedNormal (20),
+/// lu/lv/lindex (24..36) e bone bytes (36..44). Segue FModelVertex::Set e SetNormal.
+pub fn model_vertex_bytes(vertices: &[Vertex]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(vertices.len() * 44);
+    for v in vertices {
+        let inx = ((v.normal[0] * 512.0) as i32).clamp(-512, 511);
+        let iny = ((v.normal[1] * 512.0) as i32).clamp(-512, 511);
+        let inz = ((v.normal[2] * 512.0) as i32).clamp(-512, 511);
+        let packed: u32 = ((inz & 1023) as u32) << 20 | ((iny & 1023) as u32) << 10 | ((inx & 1023) as u32);
+        out.extend_from_slice(bytemuck::bytes_of(&v.position));
+        out.extend_from_slice(bytemuck::bytes_of(&v.uv));
+        out.extend_from_slice(&packed.to_ne_bytes());
+        out.extend_from_slice(&0.0f32.to_ne_bytes());
+        out.extend_from_slice(&0.0f32.to_ne_bytes());
+        out.extend_from_slice(&(-1.0f32).to_ne_bytes());
+        out.extend_from_slice(&[0u8; 8]);
+    }
+    out
+}
+
 fn lerp3(a:[f32;3],b:[f32;3],t:f32)->[f32;3]{[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t]}
 fn normalize3(v:[f32;3])->[f32;3]{let l=(v[0]*v[0]+v[1]*v[1]+v[2]*v[2]).sqrt();if l>0.00001{[v[0]/l,v[1]/l,v[2]/l]}else{[0.0,0.0,1.0]}}
 
@@ -65,11 +86,11 @@ fn f32le(d:&[u8],o:usize)->Result<f32,ModelError>{if o+4>d.len(){return Err(Mode
 
 fn parse_md3(data:&[u8])->Result<LoadedModel,ModelError>{
  if data.len()<108||&data[0..4]!=b"IDP3"||i32::from_le_bytes(data[4..8].try_into().unwrap())!=15{return Err(ModelError::Invalid("invalid MD3 header"))}
- let nf=u32le(data,16)?; let ns=u32le(data,24)?; let so=u32le(data,100)?;
+ let nf=u32le(data,76)?; let ns=u32le(data,84)?; let so=u32le(data,100)?;
  if nf==0||ns==0||so>=data.len(){return Err(ModelError::Invalid("empty MD3"))}
  let mut frames=vec![Vec::new();nf]; let mut indices=Vec::new(); let mut pos=so;
  for _ in 0..ns { if pos+108>data.len()||&data[pos..pos+4]!=b"IDP3"{return Err(ModelError::Invalid("invalid MD3 surface"))}
-  let snf=u32le(data,pos+16)?; let nv=u32le(data,pos+20)?; let nt=u32le(data,pos+24)?; let ot=u32le(data,pos+28)?; let ost=u32le(data,pos+36)?; let ox=u32le(data,pos+44)?; let oe=u32le(data,pos+48)?;
+  let snf=u32le(data,pos+72)?; let nv=u32le(data,pos+80)?; let nt=u32le(data,pos+84)?; let ot=u32le(data,pos+88)?; let ost=u32le(data,pos+96)?; let ox=u32le(data,pos+100)?; let oe=u32le(data,pos+104)?;
   if snf!=nf||pos+oe>data.len(){return Err(ModelError::Invalid("invalid MD3 surface offsets"))}
   let base=frames[0].len() as u32; for i in 0..nt {for j in 0..3 {indices.push(base+u32le(data,pos+ot+i*12+j*4)? as u32);}}
   for fi in 0..nf { let mut verts=Vec::with_capacity(nv); for vi in 0..nv {let st=pos+ost+vi*8; let uv=[f32le(data,st)?,1.0-f32le(data,st+4)?]; let xo=pos+ox+(fi*nv+vi)*8; let xyz=[i16le(data,xo)? as f32/64.0,i16le(data,xo+2)? as f32/64.0,i16le(data,xo+4)? as f32/64.0]; let lat=data[xo+6] as f32*(std::f32::consts::TAU/256.0); let lng=data[xo+7] as f32*(std::f32::consts::TAU/256.0); let normal=[lat.cos()*lng.sin(),lat.sin()*lng.sin(),lng.cos()]; verts.push(Vertex{position:xyz,color:[1.0;3],uv,normal});} frames[fi].extend(verts); }

@@ -137,6 +137,17 @@ void uzrs_draw3d(struct WgpuFfiContext *ctx,
                  const float *projection);
 
 /**
+ * Define o estado 3D dos próximos desenhos: teste de profundidade, escrita,
+ * função de comparação (EDepthFunc: 0 Less, 1 LEqual, 2 Always) e limiar de alpha.
+ */
+void uzrs_set_render_state(struct WgpuFfiContext *ctx,
+                           bool depth_test,
+                           bool depth_write,
+                           uint32_t depth_func,
+                           float alpha_threshold,
+                           const float *model);
+
+/**
  * Loads an MD3 animation and allocates its GPU vertex/index buffers.
  */
 uint32_t uzrs_md3_create(struct WgpuFfiContext *ctx, const uint8_t *data, uint64_t len, float fps);

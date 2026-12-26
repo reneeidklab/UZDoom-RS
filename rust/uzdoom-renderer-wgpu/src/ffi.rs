@@ -66,6 +66,15 @@ impl WgpuFfiContext {
         let adapter = pollster::block_on(request_adapter_for_surface(&instance, &surface))?;
         let (device, queue) = pollster::block_on(request_device(&adapter))?;
 
+        // Sem handler, o wgpu faz panic num erro de validação e o guard do FFI
+        // esconde o problema (a tela só para). Aqui o erro vai para o log e para
+        // `uzrs_wgpu_last_error`.
+        let uncaptured: std::sync::Arc<dyn wgpu::UncapturedErrorHandler> =
+            std::sync::Arc::new(|error: wgpu::Error| {
+                set_last_error(format!("erro de validação wgpu: {error}"));
+            });
+        device.on_uncaptured_error(uncaptured);
+
         let config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or_else(|| "A superfície não suporta a configuração padrão".to_string())?;
@@ -451,12 +460,28 @@ pub extern "C" fn uzrs_draw3d(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
     });
 }
 
+/// Define o estado 3D dos próximos desenhos: teste de profundidade, escrita,
+/// função de comparação (EDepthFunc: 0 Less, 1 LEqual, 2 Always) e limiar de alpha.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, depth_test: bool, depth_write: bool, depth_func: u32, alpha_threshold: f32, model: *const f32) {
+    guard(|| {
+        if let Some(c) = unsafe { ctx.as_mut() } {
+            // NULL = sem matriz de modelo (mundo, sprites): usa identidade.
+            let mut m = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+            if !model.is_null() {
+                unsafe { std::ptr::copy_nonoverlapping(model, m.as_mut_ptr(), 16) };
+            }
+            c.renderer.set_render_state(depth_test, depth_write, depth_func, alpha_threshold, m);
+        }
+    });
+}
+
 /// Loads an MD3 animation and allocates its GPU vertex/index buffers.
 #[unsafe(no_mangle)]
-pub extern "C" fn uzrs_md3_create(ctx:*mut WgpuFfiContext, data:*const u8, len:u64, fps:f32)->u32 { if data.is_null(){return 0} let mut out=0; guard(|| if let Some(c)=unsafe{ctx.as_mut()} { let bytes=unsafe{std::slice::from_raw_parts(data,len as usize)}; let Ok(model)=load_model("model.md3",bytes) else{return}; let Ok(anim)=Md3Animator::new(model,fps) else{return}; let vb=c.renderer.create_buffer(&c.device,BufferKind::Vertex,(anim.model.frames[0].len()*std::mem::size_of::<Vertex>()) as u64); let ib=c.renderer.create_buffer(&c.device,BufferKind::Index,(anim.model.indices.len()*4) as u64); let vv=anim.sample(); c.renderer.write_buffer(&c.queue,vb,0,bytemuck::cast_slice(&vv)); c.renderer.write_buffer(&c.queue,ib,0,bytemuck::cast_slice(&anim.model.indices)); let mut id=c.next_md3; while c.md3.contains_key(&id){id=id.wrapping_add(1).max(1)} c.next_md3=id.wrapping_add(1); c.md3.insert(id,Md3Runtime{animator:anim,vertex_buffer:vb,index_buffer:ib}); out=id; }); out }
+pub extern "C" fn uzrs_md3_create(ctx:*mut WgpuFfiContext, data:*const u8, len:u64, fps:f32)->u32 { if data.is_null(){return 0} let mut out=0; guard(|| if let Some(c)=unsafe{ctx.as_mut()} { let bytes=unsafe{std::slice::from_raw_parts(data,len as usize)}; let Ok(model)=load_model("model.md3",bytes) else{return}; let Ok(anim)=Md3Animator::new(model,fps) else{return}; let vb=c.renderer.create_buffer(&c.device,BufferKind::Vertex,(anim.model.frames[0].len()*std::mem::size_of::<Vertex>()) as u64); let ib=c.renderer.create_buffer(&c.device,BufferKind::Index,(anim.model.indices.len()*4) as u64); let vv=anim.sample(); c.renderer.write_buffer(&c.queue,vb,0,&crate::model_loader::model_vertex_bytes(&vv)); c.renderer.write_buffer(&c.queue,ib,0,bytemuck::cast_slice(&anim.model.indices)); let mut id=c.next_md3; while c.md3.contains_key(&id){id=id.wrapping_add(1).max(1)} c.next_md3=id.wrapping_add(1); c.md3.insert(id,Md3Runtime{animator:anim,vertex_buffer:vb,index_buffer:ib}); out=id; }); out }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn uzrs_md3_advance(ctx:*mut WgpuFfiContext,id:u32,seconds:f32){guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.get_mut(&id){m.animator.advance(seconds);let v=m.animator.sample();c.renderer.write_buffer(&c.queue,m.vertex_buffer,0,bytemuck::cast_slice(&v));}})}
+pub extern "C" fn uzrs_md3_advance(ctx:*mut WgpuFfiContext,id:u32,seconds:f32){guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.get_mut(&id){m.animator.advance(seconds);let v=m.animator.sample();c.renderer.write_buffer(&c.queue,m.vertex_buffer,0,&crate::model_loader::model_vertex_bytes(&v));}})}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn uzrs_md3_draw(ctx:*mut WgpuFfiContext,id:u32,texture:u32,projection:*const f32){let Some(p)=projection32(projection)else{return};guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.get(&id){let count=m.animator.model.indices.len() as u32;c.renderer.push_command(DrawCommand{vertex_buffer:m.vertex_buffer,index_buffer:m.index_buffer,texture,index_offset:0,index_count:count,base_vertex:0,scissor:None,blend:BlendMode::Alpha,projection:p,is_3d:true,indexed:true,strip:false,model_vertex:true});}})}

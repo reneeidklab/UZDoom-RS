@@ -29,6 +29,8 @@ WgpuRenderState::WgpuRenderState(WgpuFfiContext* ctx)
 {
 	memset(mProjection, 0, sizeof(mProjection));
 	memset(mScissor, 0, sizeof(mScissor));
+	// FRenderState só define o limiar em Reset(); garantimos um valor válido antes do primeiro desenho.
+	mAlphaThreshold = 0.5f;
 }
 
 void WgpuRenderState::SetProjection(const uint8_t* bytes)
@@ -68,6 +70,15 @@ void WgpuRenderState::ClearScreen()
 	// O limpar do frame acontece em uzrs_wgpu_end_frame.
 }
 
+void WgpuRenderState::SyncRenderState()
+{
+	if (!mCtx)
+		return;
+	// A matriz só vale para modelos; mundo e sprites usam identidade (NULL).
+	uzrs_set_render_state(mCtx, mDepthTest, mDepthWrite, (uint32_t)mDepthFunc, mAlphaThreshold,
+		mModelMatrixEnabled ? mModelMatrix.get() : nullptr);
+}
+
 void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 {
 	if (!mCtx || count <= 0 || index < 0 || !mWorldRenderingReady)
@@ -89,6 +100,7 @@ void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 			mProjection[0], mProjection[5], mProjection[10], mProjection[14]);
 		wallDiag++;
 	}
+	SyncRenderState();
 	uzrs_draw3d(mCtx, vertices, CurrentTextureId(), (uint32_t)index,
 		(uint32_t)count, dt == DT_TriangleStrip, mProjection);
 }
@@ -119,6 +131,7 @@ void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 
 	if (!vertices || !indices)
 		return;
+	SyncRenderState();
 	if (vertexBuffer->Stride() == sizeof(FFlatVertex))
 	{
 		// The WGPU world pipeline is not enabled until its depth/state setup is
@@ -170,10 +183,12 @@ bool WgpuRenderState::SetDepthClamp(bool on)
 
 void WgpuRenderState::SetDepthMask(bool on)
 {
+	mDepthWrite = on;
 }
 
 void WgpuRenderState::SetDepthFunc(int func)
 {
+	mDepthFunc = func;
 }
 
 void WgpuRenderState::SetDepthRange(float min, float max)
@@ -224,6 +239,7 @@ void WgpuRenderState::SetViewport(int x, int y, int w, int h)
 
 void WgpuRenderState::EnableDepthTest(bool on)
 {
+	mDepthTest = on;
 }
 
 void WgpuRenderState::EnableMultisampling(bool on)
