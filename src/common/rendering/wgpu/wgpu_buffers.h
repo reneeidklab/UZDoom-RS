@@ -70,6 +70,13 @@ public:
 
 	void* Lock(unsigned int size) override
 	{
+		// Model loaders lock newly created buffers before any SetData call.
+		if (size > mShadow.size() || !mGpuId)
+		{
+			mShadow.resize(size);
+			Adopt(size);
+			CreateGpu(size);
+		}
 		return mShadow.data();
 	}
 
@@ -144,6 +151,7 @@ class WgpuVertexBuffer : public WgpuBufferImpl<IVertexBuffer>
 {
 public:
 	using WgpuBufferImpl<IVertexBuffer>::WgpuBufferImpl;
+	bool UsesCpuModelInterpolation() const override { return true; }
 
 	// O layout dos vértices é fixo no pipeline 2D (TwoDVertex). O 3D terá o seu.
 	void SetFormat(int numBindingPoints, int numAttributes, size_t stride, const FVertexBufferAttribute* attrs) override

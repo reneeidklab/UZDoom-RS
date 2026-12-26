@@ -18,6 +18,7 @@
 #include "printf.h"
 #include "v_2ddrawer.h"
 #include "flatvertices.h"
+#include "i_modelvertexbuffer.h"
 
 // Diagnóstico temporário: primeiros desenhos e desenhos descartados.
 static int wgpuDiagDraws = 0;
@@ -129,6 +130,17 @@ void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 		}
 		uzrs_draw3d_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
 			(uint32_t)count, 0, mProjection);
+		return;
+	}
+	if (vertexBuffer->Stride() == sizeof(FModelVertex))
+	{
+		if (!mWorldRenderingReady || !indices)
+		{
+			mSkipped3D++;
+			return;
+		}
+		uzrs_draw3d_model_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
+			(uint32_t)count, mVertexOffsets[0], mProjection);
 		return;
 	}
 	if (vertexBuffer->Stride() != sizeof(F2DDrawer::TwoDVertex))

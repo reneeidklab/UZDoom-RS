@@ -119,6 +119,15 @@ void uzrs_draw3d_indexed(struct WgpuFfiContext *ctx,
                          int32_t base_vertex,
                          const float *projection);
 
+void uzrs_draw3d_model_indexed(struct WgpuFfiContext *ctx,
+                               uint32_t vertex_buffer,
+                               uint32_t index_buffer,
+                               uint32_t texture,
+                               uint32_t index_offset,
+                               uint32_t index_count,
+                               int32_t base_vertex,
+                               const float *projection);
+
 void uzrs_draw3d(struct WgpuFfiContext *ctx,
                  uint32_t vertex_buffer,
                  uint32_t texture,
@@ -126,6 +135,20 @@ void uzrs_draw3d(struct WgpuFfiContext *ctx,
                  uint32_t vertex_count,
                  bool strip,
                  const float *projection);
+
+/**
+ * Loads an MD3 animation and allocates its GPU vertex/index buffers.
+ */
+uint32_t uzrs_md3_create(struct WgpuFfiContext *ctx, const uint8_t *data, uint64_t len, float fps);
+
+void uzrs_md3_advance(struct WgpuFfiContext *ctx, uint32_t id, float seconds);
+
+void uzrs_md3_draw(struct WgpuFfiContext *ctx,
+                   uint32_t id,
+                   uint32_t texture,
+                   const float *projection);
+
+void uzrs_md3_destroy(struct WgpuFfiContext *ctx, uint32_t id);
 
 #ifdef __cplusplus
 }  // extern "C"

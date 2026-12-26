@@ -105,6 +105,7 @@ public:
 	size_t Size() { return buffersize; }
 	virtual void GPUDropSync() {}
 	virtual void GPUWaitSync() {}
+	virtual bool UsesCpuModelInterpolation() const { return false; }
 };
 
 class IVertexBuffer : virtual public IBuffer

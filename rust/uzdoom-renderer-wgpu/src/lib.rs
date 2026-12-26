@@ -23,3 +23,4 @@ pub mod light_uniform;
 pub mod light_buffer;
 pub mod ffi;
 pub mod draw2d;
+pub mod model_loader;

@@ -20,6 +20,8 @@
 #include "hwrenderer/data/buffers.h"
 #include "i_modelvertexbuffer.h"
 
+static_assert(sizeof(FModelVertex) == 44, "Update WGPU model vertex layout if FModelVertex changes");
+
 class FModelRenderer;
 
 class FModelVertexBuffer : public IModelVertexBuffer

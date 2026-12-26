@@ -21,6 +21,7 @@
 #include "texturemanager.h"
 #include "modelrenderer.h"
 #include "m_swap.h"
+#include "hw_modelvertexbuffer.h"
 
 #define MAX_QPATH 64
 
@@ -285,7 +286,7 @@ void FMD3Model::BuildVertexBuffer(FModelRenderer *renderer)
 					indxptr[iindex++] = surf->Tris[k].VertIndex[l];
 				}
 			}
-			surf->UnloadGeometry();
+			// Keep decoded frames: WGPU uploads the interpolated pose per surface.
 		}
 		vbuf->UnlockVertexBuffer();
 		vbuf->UnlockIndexBuffer();
@@ -345,6 +346,10 @@ void FMD3Model::RenderFrame(FModelRenderer *renderer, FGameTexture * skin, int f
 	if ((unsigned)frameno >= Frames.Size() || (unsigned)frameno2 >= Frames.Size()) return;
 
 	renderer->SetInterpolation(inter);
+	FModelVertexBuffer* wgpuModelBuffer = nullptr;
+	wgpuModelBuffer = dynamic_cast<FModelVertexBuffer*>(GetVertexBuffer(renderer->GetType()));
+	if (wgpuModelBuffer && !wgpuModelBuffer->vertexBuffer()->UsesCpuModelInterpolation())
+		wgpuModelBuffer = nullptr;
 	for (unsigned i = 0; i < Surfaces.Size(); i++)
 	{
 		MD3Surface * surf = &Surfaces[i];
@@ -370,7 +375,25 @@ void FMD3Model::RenderFrame(FModelRenderer *renderer, FGameTexture * skin, int f
 		}
 
 		renderer->SetMaterial(surfaceSkin, false, translation, act);
-		renderer->SetupFrame(this, surf->vindex + frameno * surf->numVertices, surf->vindex + frameno2 * surf->numVertices, surf->numVertices, -1);
+		if (wgpuModelBuffer && wgpuModelBuffer->vertexBuffer())
+		{
+			TArray<FModelVertex> current;
+			current.Resize(surf->numVertices);
+			for (unsigned v = 0; v < surf->numVertices; ++v)
+			{
+				const MD3Vertex& a = surf->Vertices[frameno * surf->numVertices + v];
+				const MD3Vertex& b = surf->Vertices[frameno2 * surf->numVertices + v];
+				const float t = float(inter);
+				current[v].Set(a.x + (b.x-a.x)*t, a.z + (b.z-a.z)*t, a.y + (b.y-a.y)*t, surf->Texcoords[v].s, surf->Texcoords[v].t);
+				current[v].SetNormal(a.nx + (b.nx-a.nx)*t, a.nz + (b.nz-a.nz)*t, a.ny + (b.ny-a.ny)*t);
+			}
+			wgpuModelBuffer->vertexBuffer()->SetSubData(surf->vindex * sizeof(FModelVertex), current.Size() * sizeof(FModelVertex), current.Data());
+			renderer->SetupFrame(this, surf->vindex, surf->vindex, surf->numVertices, -1);
+		}
+		else
+		{
+			renderer->SetupFrame(this, surf->vindex + frameno * surf->numVertices, surf->vindex + frameno2 * surf->numVertices, surf->numVertices, -1);
+		}
 		renderer->DrawElements(surf->numTriangles * 3, surf->iindex * sizeof(unsigned int));
 	}
 	renderer->SetInterpolation(0.f);

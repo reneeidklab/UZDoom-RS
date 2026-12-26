@@ -13,4 +13,11 @@ struct Out { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> 
     o.uv = v.uv;
     return o;
 }
+struct ModelIn { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) packed_normal: u32 };
+@vertex fn vs_model(v: ModelIn) -> Out {
+    var o: Out;
+    let clip = viewpoint.projection * viewpoint.view * vec4<f32>(v.position, 1.0);
+    o.position = vec4<f32>(clip.x, clip.y, clip.z * 0.5 + clip.w * 0.5, clip.w);
+    o.uv = v.uv; return o;
+}
 @fragment fn fs_main(v: Out) -> @location(0) vec4<f32> { return textureSample(draw_texture, draw_sampler, v.uv); }

@@ -125,6 +125,7 @@ pub struct DrawCommand {
     pub is_3d: bool,
     pub indexed: bool,
     pub strip: bool,
+    pub model_vertex: bool,
 }
 
 struct GpuBuffer {
@@ -143,6 +144,7 @@ pub struct Renderer2D {
     additive_pipeline: wgpu::RenderPipeline,
     world_pipeline: wgpu::RenderPipeline,
     world_strip_pipeline: wgpu::RenderPipeline,
+    model_pipeline: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -244,6 +246,7 @@ impl Renderer2D {
         });
         let world_pipeline = make_world_pipeline(device, &world_shader, &pipeline_layout, format);
         let world_strip_pipeline = make_world_strip_pipeline(device, &world_shader, &pipeline_layout, format);
+        let model_pipeline = make_model_pipeline(device, &world_shader, &pipeline_layout, format);
 
         let uniform_capacity = UNIFORM_SLOT_BYTES * INITIAL_SLOTS;
         let uniform_buffer = make_uniform_buffer(device, uniform_capacity);
@@ -267,6 +270,7 @@ impl Renderer2D {
             additive_pipeline,
             world_pipeline,
             world_strip_pipeline,
+            model_pipeline,
             uniform_layout,
             texture_layout,
             sampler,
@@ -460,7 +464,7 @@ impl Renderer2D {
                 };
 
                 pass.set_pipeline(if command.is_3d {
-                    if command.indexed { &self.world_pipeline } else if command.strip { &self.world_strip_pipeline } else { &self.world_pipeline }
+                    if command.model_vertex { &self.model_pipeline } else if command.indexed { &self.world_pipeline } else if command.strip { &self.world_strip_pipeline } else { &self.world_pipeline }
                 } else {
                     match command.blend {
                         BlendMode::Alpha => &self.alpha_pipeline,
@@ -578,6 +582,10 @@ fn make_pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+fn make_model_pipeline(device:&wgpu::Device, shader:&wgpu::ShaderModule, layout:&wgpu::PipelineLayout, format:wgpu::TextureFormat)->wgpu::RenderPipeline {
+ device.create_render_pipeline(&wgpu::RenderPipelineDescriptor{label:Some("UZDoom-RS MD3 Pipeline"),layout:Some(layout),vertex:wgpu::VertexState{module:shader,entry_point:Some("vs_model"),compilation_options:wgpu::PipelineCompilationOptions::default(),buffers:&[Some(wgpu::VertexBufferLayout{array_stride:44,step_mode:wgpu::VertexStepMode::Vertex,attributes:&wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32]})]},fragment:Some(wgpu::FragmentState{module:shader,entry_point:Some("fs_main"),compilation_options:wgpu::PipelineCompilationOptions::default(),targets:&[Some(wgpu::ColorTargetState{format,blend:Some(ALPHA_BLEND),write_mask:wgpu::ColorWrites::ALL})]}),primitive:wgpu::PrimitiveState::default(),depth_stencil:None,multisample:wgpu::MultisampleState::default(),multiview_mask:None,cache:None})
 }
 
 fn make_world_pipeline(

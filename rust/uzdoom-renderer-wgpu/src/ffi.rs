@@ -9,12 +9,15 @@
 use std::num::NonZeroIsize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Mutex;
+use std::collections::HashMap;
 
 use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDisplayHandle};
 
 use crate::adapter::request_adapter_for_surface;
 use crate::device::request_device;
 use crate::draw2d::{BlendMode, BufferKind, DrawCommand, Renderer2D};
+use crate::model_loader::{load_model, Md3Animator};
+use crate::vertex::Vertex;
 use crate::instance::create_instance;
 
 /// Contexto opaco criado por `uzrs_wgpu_create`.
@@ -27,7 +30,11 @@ pub struct WgpuFfiContext {
     renderer: Renderer2D,
     depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
+    md3: HashMap<u32, Md3Runtime>,
+    next_md3: u32,
 }
+
+struct Md3Runtime { animator: Md3Animator, vertex_buffer: u32, index_buffer: u32 }
 
 impl WgpuFfiContext {
     fn new(
@@ -77,6 +84,7 @@ impl WgpuFfiContext {
             renderer,
             depth_texture,
             depth_view,
+            md3: HashMap::new(), next_md3: 1,
         })
     }
 
@@ -126,6 +134,8 @@ impl WgpuFfiContext {
         self.queue.present(frame);
     }
 }
+
+fn projection32(p: *const f32) -> Option<[f32;32]> { if p.is_null(){return None} let mut a=[0.0;32]; unsafe{std::ptr::copy_nonoverlapping(p,a.as_mut_ptr(),32)} Some(a) }
 
 fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -394,6 +404,7 @@ pub extern "C" fn uzrs_draw2d_indexed(
                 is_3d: false,
                 indexed: true,
                 strip: false,
+                model_vertex: false,
             });
         }
     });
@@ -410,9 +421,12 @@ pub extern "C" fn uzrs_draw3d_indexed(ctx: *mut WgpuFfiContext, vertex_buffer: u
         unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 32); }
         c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer, texture,
             index_offset, index_count, base_vertex, scissor: None,
-            blend: BlendMode::Alpha, projection: matrix, is_3d: true, indexed: true, strip: false });
+            blend: BlendMode::Alpha, projection: matrix, is_3d: true, indexed: true, strip: false, model_vertex: false });
     });
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d_model_indexed(ctx:*mut WgpuFfiContext, vertex_buffer:u32,index_buffer:u32,texture:u32,index_offset:u32,index_count:u32,base_vertex:i32,projection:*const f32){let Some(p)=projection32(projection)else{return};guard(||if let Some(c)=unsafe{ctx.as_mut()}{c.renderer.push_command(DrawCommand{vertex_buffer,index_buffer,texture,index_offset,index_count,base_vertex,scissor:None,blend:BlendMode::Alpha,projection:p,is_3d:true,indexed:true,strip:false,model_vertex:true});})}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn uzrs_draw3d(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
@@ -425,14 +439,27 @@ pub extern "C" fn uzrs_draw3d(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
             c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer: 0, texture,
                 index_offset: vertex_offset, index_count: vertex_count, base_vertex: 0,
                 scissor: None, blend: BlendMode::Alpha, projection: matrix,
-                is_3d: true, indexed: false, strip: true });
+                is_3d: true, indexed: false, strip: true, model_vertex: false });
         } else if vertex_count >= 3 {
             // TriangleFan is expanded to an explicit index buffer by the
             // render pass. Keep the original vertex range here.
             c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer: 0, texture,
                 index_offset: vertex_offset, index_count: vertex_count, base_vertex: 0,
                 scissor: None, blend: BlendMode::Alpha, projection: matrix,
-                is_3d: true, indexed: false, strip: false });
+                is_3d: true, indexed: false, strip: false, model_vertex: false });
         }
     });
 }
+
+/// Loads an MD3 animation and allocates its GPU vertex/index buffers.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_md3_create(ctx:*mut WgpuFfiContext, data:*const u8, len:u64, fps:f32)->u32 { if data.is_null(){return 0} let mut out=0; guard(|| if let Some(c)=unsafe{ctx.as_mut()} { let bytes=unsafe{std::slice::from_raw_parts(data,len as usize)}; let Ok(model)=load_model("model.md3",bytes) else{return}; let Ok(anim)=Md3Animator::new(model,fps) else{return}; let vb=c.renderer.create_buffer(&c.device,BufferKind::Vertex,(anim.model.frames[0].len()*std::mem::size_of::<Vertex>()) as u64); let ib=c.renderer.create_buffer(&c.device,BufferKind::Index,(anim.model.indices.len()*4) as u64); let vv=anim.sample(); c.renderer.write_buffer(&c.queue,vb,0,bytemuck::cast_slice(&vv)); c.renderer.write_buffer(&c.queue,ib,0,bytemuck::cast_slice(&anim.model.indices)); let mut id=c.next_md3; while c.md3.contains_key(&id){id=id.wrapping_add(1).max(1)} c.next_md3=id.wrapping_add(1); c.md3.insert(id,Md3Runtime{animator:anim,vertex_buffer:vb,index_buffer:ib}); out=id; }); out }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_md3_advance(ctx:*mut WgpuFfiContext,id:u32,seconds:f32){guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.get_mut(&id){m.animator.advance(seconds);let v=m.animator.sample();c.renderer.write_buffer(&c.queue,m.vertex_buffer,0,bytemuck::cast_slice(&v));}})}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_md3_draw(ctx:*mut WgpuFfiContext,id:u32,texture:u32,projection:*const f32){let Some(p)=projection32(projection)else{return};guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.get(&id){let count=m.animator.model.indices.len() as u32;c.renderer.push_command(DrawCommand{vertex_buffer:m.vertex_buffer,index_buffer:m.index_buffer,texture,index_offset:0,index_count:count,base_vertex:0,scissor:None,blend:BlendMode::Alpha,projection:p,is_3d:true,indexed:true,strip:false,model_vertex:true});}})}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_md3_destroy(ctx:*mut WgpuFfiContext,id:u32){guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.remove(&id){c.renderer.destroy_buffer(m.vertex_buffer);c.renderer.destroy_buffer(m.index_buffer);}})}
