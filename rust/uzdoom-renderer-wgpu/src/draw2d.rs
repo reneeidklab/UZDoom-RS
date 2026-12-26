@@ -419,13 +419,13 @@ impl Renderer2D {
         let find_buffer = |id: u32| buffers.get(&id).or_else(|| retired_buffers.get(&id));
         let find_texture = |id: u32| textures.get(&id).or_else(|| retired_textures.get(&id));
 
-        {
+        for (pass_index, want_3d) in [(0u32, true), (1u32, false)] {
             let color_attachments = [Some(wgpu::RenderPassColorAttachment {
                 view: target,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear),
+                    load: if pass_index == 0 { wgpu::LoadOp::Clear(clear) } else { wgpu::LoadOp::Load },
                     store: wgpu::StoreOp::Store,
                 },
             })];
@@ -433,13 +433,18 @@ impl Renderer2D {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("UZDoom-RS 2D Pass"),
                 color_attachments: &color_attachments,
-                depth_stencil_attachment: None,
+                depth_stencil_attachment: if pass_index == 0 { Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }) } else { None },
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
 
             for (slot, command) in commands.iter().enumerate() {
+                if command.is_3d != want_3d { continue; }
                 let Some(scissor) = scissor_rect(command.scissor, width, height) else {
                     continue;
                 };
@@ -592,7 +597,7 @@ fn make_world_pipeline(
         fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend: Some(ALPHA_BLEND), write_mask: wgpu::ColorWrites::ALL })] }),
-        primitive: wgpu::PrimitiveState::default(), depth_stencil: None,
+        primitive: wgpu::PrimitiveState::default(), depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth24Plus, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: wgpu::StencilState::default(), bias: wgpu::DepthBiasState::default() }),
         multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     })
 }
@@ -615,7 +620,7 @@ fn make_world_strip_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState { format, blend: Some(ALPHA_BLEND), write_mask: wgpu::ColorWrites::ALL })] }),
         primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, cull_mode: None, ..Default::default() },
-        depth_stencil: None, multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
+        depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth24Plus, depth_write_enabled: Some(true), depth_compare: Some(wgpu::CompareFunction::Less), stencil: wgpu::StencilState::default(), bias: wgpu::DepthBiasState::default() }), multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     })
 }
 
