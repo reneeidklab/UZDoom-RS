@@ -19,6 +19,8 @@
 #include "hw_renderstate.h"
 #include "uzdoom_renderer_wgpu.h"
 
+class FLightBuffer;
+
 class WgpuRenderState final : public FRenderState
 {
 public:
@@ -29,6 +31,8 @@ public:
 	void SetProjection(const uint8_t* bytes);
 	// Lê uGlobVis e uPalLightLevels do bloco de viewpoint (offsets 224 e 228).
 	void SetViewpointLighting(const uint8_t* bytes, size_t length);
+	// Buffer de luzes da engine (FLightBuffer). O id da GPU sai do buffer ativo do frame.
+	void SetLightBuffer(FLightBuffer* lights) { mLightBuffer = lights; }
 
 	// Draw commands
 	void ClearScreen() override;
@@ -73,4 +77,6 @@ private:
 	int mDepthFunc = 0; // EDepthFunc: 0 Less, 1 LEqual, 2 Always
 	float mGlobVis = 1.0f;
 	int mPalLightLevels = 0;
+	FLightBuffer* mLightBuffer = nullptr;
+	float mCameraPos[3] = { 0.0f, 0.0f, 0.0f };
 };

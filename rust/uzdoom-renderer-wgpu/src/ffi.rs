@@ -15,7 +15,7 @@ use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDis
 
 use crate::adapter::request_adapter_for_surface;
 use crate::device::request_device;
-use crate::draw2d::{BlendMode, BufferKind, DrawCommand, RenderState3D, Renderer2D};
+use crate::draw2d::{BlendMode, BufferKind, DrawCommand, LIST_MARK, RenderState3D, Renderer2D, SKY_MARK};
 use crate::model_loader::{load_model, Md3Animator};
 use crate::vertex::Vertex;
 use crate::instance::create_instance;
@@ -466,6 +466,100 @@ pub extern "C" fn uzrs_draw3d(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
     });
 }
 
+/// Linhas 2D (automapa, DT_Lines). Usa o pipeline de linhas no render.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw2d_lines_indexed(ctx: *mut WgpuFfiContext, vertex_buffer: u32, index_buffer: u32, texture: u32, index_offset: u32, index_count: u32, base_vertex: i32, scissor: *const i32, projection: *const f32) {
+    if projection.is_null() || index_count < 2 {
+        return;
+    }
+    guard(|| {
+        if let Some(c) = unsafe { ctx.as_mut() } {
+            let mut matrix = [0f32; 32];
+            unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 32) };
+            let scissor = if scissor.is_null() {
+                None
+            } else {
+                let s = unsafe { std::slice::from_raw_parts(scissor, 4) };
+                Some([s[0], s[1], s[2], s[3]])
+            };
+            c.renderer.push_command(DrawCommand {
+                vertex_buffer,
+                index_buffer,
+                texture,
+                index_offset,
+                index_count,
+                base_vertex,
+                scissor,
+                blend: BlendMode::Alpha,
+                projection: matrix,
+                is_3d: false,
+                indexed: true,
+                // Em 2D, `strip` marca topologia de linhas.
+                strip: true,
+                model_vertex: false,
+            });
+        }
+    });
+}
+
+/// Céu (FSkyVertex, stride 36). `strip` = strip; senão lista/fan.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d_sky(ctx: *mut WgpuFfiContext, vertex_buffer: u32, texture: u32, vertex_offset: u32, vertex_count: u32, strip: bool, projection: *const f32) {
+    if projection.is_null() || vertex_count < 3 {
+        return;
+    }
+    guard(|| {
+        if let Some(c) = unsafe { ctx.as_mut() } {
+            let mut matrix = [0f32; 32];
+            unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 32) };
+            c.renderer.push_command(DrawCommand {
+                vertex_buffer,
+                index_buffer: SKY_MARK,
+                texture,
+                index_offset: vertex_offset,
+                index_count: vertex_count,
+                base_vertex: 0,
+                scissor: None,
+                blend: BlendMode::Alpha,
+                projection: matrix,
+                is_3d: true,
+                indexed: false,
+                strip,
+                model_vertex: false,
+            });
+        }
+    });
+}
+
+/// Lista de triângulos sem índices (DT_Triangles): usa a faixa de vértices diretamente.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d_list(ctx: *mut WgpuFfiContext, vertex_buffer: u32, texture: u32, vertex_offset: u32, vertex_count: u32, projection: *const f32) {
+    if projection.is_null() || vertex_count < 3 {
+        return;
+    }
+    guard(|| {
+        if let Some(c) = unsafe { ctx.as_mut() } {
+            let mut matrix = [0f32; 32];
+            unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 32) };
+            c.renderer.push_command(DrawCommand {
+                vertex_buffer,
+                index_buffer: LIST_MARK,
+                texture,
+                index_offset: vertex_offset,
+                index_count: vertex_count,
+                base_vertex: 0,
+                scissor: None,
+                blend: BlendMode::Alpha,
+                projection: matrix,
+                is_3d: true,
+                indexed: false,
+                strip: false,
+                model_vertex: false,
+            });
+        }
+    });
+}
+
 /// Estado 3D de um desenho, enviado pelo C++ (struct C `WgpuRenderStateC`).
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -479,6 +573,10 @@ pub struct WgpuRenderStateC {
     pub glob_vis: f32,
     pub pal_light: u32,
     pub vertex_color: [f32; 4],
+    pub light_buffer: u32,
+    pub light_index: i32,
+    pub dyn_light: [f32; 3],
+    pub camera: [f32; 3],
 }
 
 /// Define o estado 3D dos próximos desenhos (profundidade, alpha, modelo, luz e cor).
@@ -499,6 +597,10 @@ pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, state: *const 
                 glob_vis: s.glob_vis,
                 pal_light: s.pal_light,
                 vertex_color: s.vertex_color,
+                light_buffer: s.light_buffer,
+                light_index: s.light_index,
+                dyn_light: s.dyn_light,
+                camera: s.camera,
             });
         }
     });

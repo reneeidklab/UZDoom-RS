@@ -90,6 +90,7 @@ void WgpuRenderDevice::InitializeState()
 		mSkyData = new FSkyVertexBuffer;
 	if (!mLights)
 		mLights = new FLightBuffer(pipelineCount);
+	mRenderState.SetLightBuffer(mLights);
 	if (!mBones)
 		mBones = new BoneBuffer(pipelineCount);
 	if (!mViewpoints)

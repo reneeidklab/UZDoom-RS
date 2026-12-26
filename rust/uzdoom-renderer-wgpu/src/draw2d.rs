@@ -9,16 +9,20 @@ use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 /// Bytes do uniform por comando: matriz de projeção + view (128) e limiar de alpha (16).
-const PROJECTION_BYTES: u64 = 256;
+const PROJECTION_BYTES: u64 = 288;
 /// Offset da matriz de modelo dentro do uniform (depois do limiar, alinhado a 16).
 const MODEL_OFFSET: usize = 144;
 /// Bytes ocupados pelas duas matrizes 4x4 no início do uniform.
 const MATRIX_BYTES: usize = 128;
 /// Passo do offset dinâmico do uniform (alinhamento típico do wgpu).
-const UNIFORM_SLOT_BYTES: u64 = 256;
+const UNIFORM_SLOT_BYTES: u64 = 512;
 const INITIAL_SLOTS: u64 = 256;
 /// Textura 0 é branca 1x1: usada quando o comando não tem textura.
 const WHITE_TEXTURE_ID: u32 = 0;
+/// Marca em `index_buffer` um desenho de lista de triângulos sem índices (DT_Triangles).
+pub const LIST_MARK: u32 = u32::MAX;
+/// Marca em `index_buffer` um desenho de céu (FSkyVertex, stride 36).
+pub const SKY_MARK: u32 = u32::MAX - 1;
 
 /// sizeof(F2DDrawer::TwoDVertex): x, y, z (12) + u, v (8) + PalEntry (4).
 #[allow(dead_code)]
@@ -133,6 +137,14 @@ pub struct RenderState3D {
     pub pal_light: u32,
     /// Cor do vértice (uVertexColor da engine).
     pub vertex_color: [f32; 4],
+    /// Id do buffer de luzes da engine na GPU (0 = nenhum).
+    pub light_buffer: u32,
+    /// uLightIndex: início das luzes deste desenho no buffer (-1 = nenhuma).
+    pub light_index: i32,
+    /// uDynLightColor do desenho (cor fixa somada à luz).
+    pub dyn_light: [f32; 3],
+    /// Posição da câmera no mundo (uCameraPos).
+    pub camera: [f32; 3],
 }
 
 impl Default for RenderState3D {
@@ -147,6 +159,10 @@ impl Default for RenderState3D {
             glob_vis: 1.0,
             pal_light: 0,
             vertex_color: [1.0, 1.0, 1.0, 1.0],
+            light_buffer: 0,
+            light_index: -1,
+            dyn_light: [0.0; 3],
+            camera: [0.0; 3],
         }
     }
 }
@@ -175,6 +191,8 @@ enum Kind3D {
     World,
     Strip,
     Model,
+    Sky,
+    SkyStrip,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -224,6 +242,12 @@ struct GpuTexture {
 pub struct Renderer2D {
     alpha_pipeline: wgpu::RenderPipeline,
     additive_pipeline: wgpu::RenderPipeline,
+    /// Linhas 2D (automapa, DT_Lines).
+    line_pipeline: wgpu::RenderPipeline,
+    /// Layout do buffer de luzes (storage read-only, grupo 2).
+    light_layout: wgpu::BindGroupLayout,
+    /// Bind group vazio, usado quando o comando não tem luzes.
+    dummy_light_group: wgpu::BindGroup,
     /// Pipelines 3D criados sob demanda para cada combinação de estado.
     pipelines_3d: HashMap<PipeKey3D, wgpu::RenderPipeline>,
     pipeline_layout: wgpu::PipelineLayout,
@@ -310,9 +334,25 @@ impl Renderer2D {
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/draw2d.wgsl").into()),
         });
 
+        let light_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("UZDoom-RS Light Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let dummy_lights = make_buffer(device, BufferKind::Data, 16);
+        let dummy_light_group = light_group(device, &light_layout, &dummy_lights);
+
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("UZDoom-RS 2D Pipeline Layout"),
-            bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout)],
+            bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout), Some(&light_layout)],
             immediate_size: 0,
         });
 
@@ -332,6 +372,7 @@ impl Renderer2D {
             ADDITIVE_BLEND,
             "UZDoom-RS 2D Additive Pipeline",
         );
+        let line_pipeline = make_line_pipeline(device, &shader, &pipeline_layout, format);
         let world_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("UZDoom-RS 3D Shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/draw3d.wgsl").into()),
@@ -357,6 +398,9 @@ impl Renderer2D {
         Self {
             alpha_pipeline,
             additive_pipeline,
+            line_pipeline,
+            light_layout,
+            dummy_light_group,
             pipelines_3d: HashMap::new(),
             pipeline_layout,
             world_shader,
@@ -503,6 +547,8 @@ impl Renderer2D {
                 key.writes,
                 func,
             ),
+            Kind3D::Sky => make_sky_pipeline(device, &self.world_shader, &self.pipeline_layout, self.format, key.writes, func, false),
+            Kind3D::SkyStrip => make_sky_pipeline(device, &self.world_shader, &self.pipeline_layout, self.format, key.writes, func, true),
             Kind3D::Model => make_model_pipeline(
                 device,
                 &self.world_shader,
@@ -567,6 +613,20 @@ impl Renderer2D {
                     let at = base + 240 + i * 4;
                     bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
                 }
+                // Luz dinâmica: xyz = uDynLightColor, w = uLightIndex (como f32).
+                let dyn_at = base + 256;
+                for (i, value) in st.dyn_light.iter().enumerate() {
+                    let at = dyn_at + i * 4;
+                    bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+                }
+                let index_value = st.light_index as f32;
+                bytes[dyn_at + 12..dyn_at + 16].copy_from_slice(&index_value.to_ne_bytes());
+                // Câmera no mundo (uCameraPos), em 272.
+                let cam_at = base + 272;
+                for (i, value) in st.camera.iter().enumerate() {
+                    let at = cam_at + i * 4;
+                    bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+                }
             }
             queue.write_buffer(&self.uniform_buffer, 0, &bytes);
         }
@@ -589,7 +649,7 @@ impl Renderer2D {
         // Buffer de fan compartilhado: cresce só quando precisa (dobrando a capacidade).
         let max_fan = commands
             .iter()
-            .filter(|c| !c.indexed && !c.strip)
+            .filter(|c| !c.indexed && !c.strip && c.index_buffer != LIST_MARK)
             .map(|c| c.index_count.saturating_sub(2))
             .max()
             .unwrap_or(0);
@@ -606,6 +666,17 @@ impl Renderer2D {
                 usage: wgpu::BufferUsages::INDEX,
             });
             self.fan_index = Some((buffer, cap));
+        }
+
+        // Um bind group por buffer de luzes em uso (normalmente um só por frame).
+        let mut light_groups: HashMap<u32, wgpu::BindGroup> = HashMap::new();
+        for state in states.iter() {
+            let id = state.light_buffer;
+            if id != 0 && !light_groups.contains_key(&id) {
+                if let Some(gpu) = self.buffers.get(&id) {
+                    light_groups.insert(id, light_group(device, &self.light_layout, &gpu.buffer));
+                }
+            }
         }
 
         // Busca antes e depois de destruídos no frame.
@@ -668,9 +739,13 @@ impl Renderer2D {
                     let Some(pipeline) = pipelines_3d.get(&key) else { continue; };
                     pass.set_pipeline(pipeline);
                 } else {
-                    pass.set_pipeline(match command.blend {
-                        BlendMode::Alpha => &self.alpha_pipeline,
-                        BlendMode::Additive => &self.additive_pipeline,
+                    pass.set_pipeline(if command.strip {
+                        &self.line_pipeline
+                    } else {
+                        match command.blend {
+                            BlendMode::Alpha => &self.alpha_pipeline,
+                            BlendMode::Additive => &self.additive_pipeline,
+                        }
                     });
                 }
                 pass.set_bind_group(
@@ -679,6 +754,10 @@ impl Renderer2D {
                     &[(slot as u64 * UNIFORM_SLOT_BYTES) as u32],
                 );
                 pass.set_bind_group(1, &texture.bind_group, &[]);
+                let light = light_groups
+                    .get(&states[slot].light_buffer)
+                    .unwrap_or(&self.dummy_light_group);
+                pass.set_bind_group(2, light, &[]);
                 pass.set_vertex_buffer(0, vertices.buffer.slice(..));
                 if let Some(indices) = indices {
                     pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -691,6 +770,9 @@ impl Renderer2D {
                         0..1,
                     );
                 } else if command.strip {
+                    pass.draw(command.index_offset..command.index_offset + command.index_count, 0..1);
+                } else if command.index_buffer == LIST_MARK {
+                    // Lista de triângulos: a faixa de vértices já é a sequência correta.
                     pass.draw(command.index_offset..command.index_offset + command.index_count, 0..1);
                 } else if let Some((fan_buffer, _)) = &self.fan_index {
                     // Fan sem índices próprios: usa o padrão compartilhado, com base no primeiro vértice.
@@ -712,6 +794,9 @@ impl Renderer2D {
 }
 
 fn kind_for(command: &DrawCommand) -> Kind3D {
+    if command.index_buffer == SKY_MARK {
+        return if command.strip { Kind3D::SkyStrip } else { Kind3D::Sky };
+    }
     if command.model_vertex {
         Kind3D::Model
     } else if command.indexed {
@@ -893,6 +978,111 @@ fn make_world_strip_pipeline(
         primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, cull_mode: None, ..Default::default() },
         depth_stencil: Some(depth_stencil_for(writes, func)),
         multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
+    })
+}
+
+/// Pipeline de linhas 2D (automapa): mesma mistura alpha, topologia LineList.
+fn make_line_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("UZDoom-RS 2D Line Pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: VERTEX_STRIDE,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &VERTEX_ATTRIBUTES,
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(ALPHA_BLEND),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Pipeline do céu (FSkyVertex, stride 36: pos, uv, lu/lv/lindex, cor). Usa depth clip
+/// control quando o device suporta: sem isso o céu é cortado no far plane e some.
+fn make_sky_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    writes: bool,
+    func: wgpu::CompareFunction,
+    strip: bool,
+) -> wgpu::RenderPipeline {
+    let unclipped = device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("UZDoom-RS Sky Pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: 36,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2],
+            })],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(ALPHA_BLEND),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: if strip {
+                wgpu::PrimitiveTopology::TriangleStrip
+            } else {
+                wgpu::PrimitiveTopology::TriangleList
+            },
+            cull_mode: None,
+            unclipped_depth: unclipped,
+            ..Default::default()
+        },
+        depth_stencil: Some(depth_stencil_for(writes, func)),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Bind group do buffer de luzes (storage read-only).
+fn light_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("UZDoom-RS Light Bind Group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
     })
 }
 

@@ -7,6 +7,16 @@
 #include <stdlib.h>
 
 /**
+ * Marca em `index_buffer` um desenho de lista de triângulos sem índices (DT_Triangles).
+ */
+#define LIST_MARK UINT32_MAX
+
+/**
+ * Marca em `index_buffer` um desenho de céu (FSkyVertex, stride 36).
+ */
+#define SKY_MARK (UINT32_MAX - 1)
+
+/**
  * Contexto opaco criado por `uzrs_wgpu_create`.
  */
 typedef struct WgpuFfiContext WgpuFfiContext;
@@ -24,6 +34,10 @@ typedef struct WgpuRenderStateC {
   float glob_vis;
   uint32_t pal_light;
   float vertex_color[4];
+  uint32_t light_buffer;
+  int32_t light_index;
+  float dyn_light[3];
+  float camera[3];
 } WgpuRenderStateC;
 
 #ifdef __cplusplus
@@ -150,6 +164,40 @@ void uzrs_draw3d(struct WgpuFfiContext *ctx,
                  uint32_t vertex_count,
                  bool strip,
                  const float *projection);
+
+/**
+ * Linhas 2D (automapa, DT_Lines). Usa o pipeline de linhas no render.
+ */
+void uzrs_draw2d_lines_indexed(struct WgpuFfiContext *ctx,
+                               uint32_t vertex_buffer,
+                               uint32_t index_buffer,
+                               uint32_t texture,
+                               uint32_t index_offset,
+                               uint32_t index_count,
+                               int32_t base_vertex,
+                               const int32_t *scissor,
+                               const float *projection);
+
+/**
+ * Céu (FSkyVertex, stride 36). `strip` = strip; senão lista/fan.
+ */
+void uzrs_draw3d_sky(struct WgpuFfiContext *ctx,
+                     uint32_t vertex_buffer,
+                     uint32_t texture,
+                     uint32_t vertex_offset,
+                     uint32_t vertex_count,
+                     bool strip,
+                     const float *projection);
+
+/**
+ * Lista de triângulos sem índices (DT_Triangles): usa a faixa de vértices diretamente.
+ */
+void uzrs_draw3d_list(struct WgpuFfiContext *ctx,
+                      uint32_t vertex_buffer,
+                      uint32_t texture,
+                      uint32_t vertex_offset,
+                      uint32_t vertex_count,
+                      const float *projection);
 
 /**
  * Define o estado 3D dos próximos desenhos (profundidade, alpha, modelo, luz e cor).

@@ -19,6 +19,9 @@
 #include "v_2ddrawer.h"
 #include "flatvertices.h"
 #include "i_modelvertexbuffer.h"
+#include "hwrenderer/data/hw_skydome.h"
+#include "hw_lightbuffer.h"
+#include "wgpu_buffers.h"
 
 // Diagnóstico temporário: primeiros desenhos e desenhos descartados.
 static int wgpuDiagDraws = 0;
@@ -47,6 +50,8 @@ void WgpuRenderState::SetViewpointLighting(const uint8_t* bytes, size_t length)
 		return;
 	memcpy(&mGlobVis, bytes + 224, sizeof(float));
 	memcpy(&mPalLightLevels, bytes + 228, sizeof(int));
+	// Posição da câmera (uCameraPos) em 192..204.
+	memcpy(mCameraPos, bytes + 192, sizeof(mCameraPos));
 }
 
 static uint32_t GpuIdOf(IBuffer* buffer)
@@ -110,6 +115,21 @@ void WgpuRenderState::SyncRenderState()
 	s.vertex_color[2] = mStreamData.uVertexColor.Z;
 	s.vertex_color[3] = mStreamData.uVertexColor.W;
 
+	// Luzes dinâmicas: id do buffer de luzes ativo no frame, índice de luz do desenho e cor fixa.
+	s.light_buffer = 0;
+	if (mLightBuffer)
+	{
+		if (auto* gpu = dynamic_cast<WgpuGpuBufferBase*>(mLightBuffer->GetBuffer()))
+			s.light_buffer = gpu->GetGpuId();
+	}
+	s.light_index = mLightIndex;
+	s.dyn_light[0] = mStreamData.uDynLightColor.X;
+	s.dyn_light[1] = mStreamData.uDynLightColor.Y;
+	s.dyn_light[2] = mStreamData.uDynLightColor.Z;
+	s.camera[0] = mCameraPos[0];
+	s.camera[1] = mCameraPos[1];
+	s.camera[2] = mCameraPos[2];
+
 	uzrs_set_render_state(mCtx, &s);
 }
 
@@ -118,10 +138,17 @@ void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 	if (!mCtx || count <= 0 || index < 0 || !mWorldRenderingReady)
 		return;
 	auto* vertexBuffer = dynamic_cast<WgpuVertexBuffer*>(mVertexBuffer);
-	// The current WGPU world shader is specifically the FFlatVertex layout.
-	// FSkyVertex and model vertices have different layouts; accepting them here
-	// makes the shader interpret their extra fields as positions/UVs, producing
-	// the large warped sky triangles seen in the screenshots.
+	// Céu (FSkyVertex, stride 36): tem pipeline próprio. Antes era descartado aqui.
+	if (vertexBuffer && vertexBuffer->Stride() == sizeof(FSkyVertex))
+	{
+		const uint32_t skyVertices = GpuIdOf(mVertexBuffer);
+		if (!skyVertices)
+			return;
+		SyncRenderState();
+		uzrs_draw3d_sky(mCtx, skyVertices, CurrentTextureId(), (uint32_t)index,
+			(uint32_t)count, dt == DT_TriangleStrip, mProjection);
+		return;
+	}
 	if (!vertexBuffer || vertexBuffer->Stride() != sizeof(FFlatVertex))
 		return;
 	const uint32_t vertices = GpuIdOf(mVertexBuffer);
@@ -134,6 +161,13 @@ void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 			mProjection[0], mProjection[5], mProjection[10], mProjection[14]);
 		wallDiag++;
 	}
+	if (dt == DT_Triangles)
+	{
+		// Lista de triângulos: não é fan nem strip. Antes era tratada como fan e saía geometria errada.
+		SyncRenderState();
+		uzrs_draw3d_list(mCtx, vertices, CurrentTextureId(), (uint32_t)index, (uint32_t)count, mProjection);
+		return;
+	}
 	SyncRenderState();
 	uzrs_draw3d(mCtx, vertices, CurrentTextureId(), (uint32_t)index,
 		(uint32_t)count, dt == DT_TriangleStrip, mProjection);
@@ -141,7 +175,7 @@ void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 
 void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 {
-	if (dt != DT_Triangles || !mCtx || index < 0 || count <= 0)
+	if ((dt != DT_Triangles && dt != DT_Lines) || !mCtx || index < 0 || count <= 0)
 		return;
 
 	auto* vertexBuffer = dynamic_cast<WgpuVertexBuffer*>(mVertexBuffer);
@@ -165,6 +199,17 @@ void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 
 	if (!vertices || !indices)
 		return;
+	if (dt == DT_Lines)
+	{
+		// Automapa: linhas 2D. Não tem caminho 3D; antes eram descartadas no início.
+		if (vertexBuffer->Stride() == sizeof(F2DDrawer::TwoDVertex))
+		{
+			uzrs_draw2d_lines_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
+				(uint32_t)count, (int32_t)mVertexOffsets[0],
+				mScissorEnabled ? mScissor : nullptr, mProjection);
+		}
+		return;
+	}
 	SyncRenderState();
 	if (vertexBuffer->Stride() == sizeof(FFlatVertex))
 	{

@@ -6,7 +6,11 @@ pub async fn request_device(
 
     let descriptor = DeviceDescriptor {
         label: Some("UZDoom-RS Device"),
-        required_features: wgpu::Features::empty(),
+        required_features: if adapter.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL) {
+            wgpu::Features::DEPTH_CLIP_CONTROL
+        } else {
+            wgpu::Features::empty()
+        },
         required_limits: wgpu::Limits {
             max_bind_groups: 5,
             // Modelos com muitos frames passam de 256 MB (limite padrão do wgpu). Pede o máximo do adapter.
