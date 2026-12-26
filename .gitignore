@@ -53,3 +53,4 @@ wadsrc/static/meta.xml
 # temp
 *.tmp
 *.log
+INSTRUCT.md

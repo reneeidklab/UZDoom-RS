@@ -21,6 +21,14 @@
  */
 typedef struct WgpuFfiContext WgpuFfiContext;
 
+typedef struct WgpuRenderStats {
+  uint64_t commands;
+  uint64_t draws;
+  uint64_t pipeline_changes;
+  uint64_t instances;
+  uint64_t buffer_writes;
+} WgpuRenderStats;
+
 /**
  * Estado 3D de um desenho, enviado pelo C++ (struct C `WgpuRenderStateC`).
  */
@@ -43,6 +51,11 @@ typedef struct WgpuRenderStateC {
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
+
+/**
+ * Contadores do último frame enviado ao backend.
+ */
+bool uzrs_render_stats(const struct WgpuFfiContext *ctx, struct WgpuRenderStats *out);
 
 /**
  * Copia a última mensagem de erro para `buffer` (terminada em NUL).
@@ -123,7 +136,7 @@ void uzrs_texture_destroy(struct WgpuFfiContext *ctx, uint32_t id);
  * - `texture` 0 usa a textura branca.
  * - `scissor` aponta para 4 inteiros (x, y, w, h, origem inferior esquerda) ou NULL.
  * - `blend` 0 = alpha, 1 = aditivo.
- * - `projection` aponta para 16 floats (matriz 4x4 em ordem de coluna).
+ * - `projection` aponta para 32 floats: projeção e view, duas matrizes 4x4 em ordem de coluna.
  */
 void uzrs_draw2d_indexed(struct WgpuFfiContext *ctx,
                          uint32_t vertex_buffer,
@@ -207,7 +220,11 @@ void uzrs_set_render_state(struct WgpuFfiContext *ctx, const struct WgpuRenderSt
 /**
  * Loads an MD3 animation and allocates its GPU vertex/index buffers.
  */
-uint32_t uzrs_md3_create(struct WgpuFfiContext *ctx, const uint8_t *data, uint64_t len, float fps);
+uint32_t uzrs_md3_create(struct WgpuFfiContext *ctx,
+                         const char *name,
+                         const uint8_t *data,
+                         uint64_t len,
+                         float fps);
 
 void uzrs_md3_advance(struct WgpuFfiContext *ctx, uint32_t id, float seconds);
 
@@ -217,6 +234,69 @@ void uzrs_md3_draw(struct WgpuFfiContext *ctx,
                    const float *projection);
 
 void uzrs_md3_destroy(struct WgpuFfiContext *ctx, uint32_t id);
+
+/**
+ * Desenha dois frames já residentes na GPU.
+ */
+void uzrs_draw3d_model_frame_indexed(struct WgpuFfiContext *ctx,
+                                     uint32_t vertex_buffer,
+                                     uint32_t index_buffer,
+                                     uint32_t texture,
+                                     uint32_t index_offset,
+                                     uint32_t index_count,
+                                     int32_t first_vertex,
+                                     int32_t next_vertex,
+                                     float interpolation,
+                                     const float *projection);
+
+/**
+ * Desenha instâncias de um MD3 com matrizes 4x4 em ordem de coluna.
+ * A animação atual é compartilhada pelas instâncias.
+ */
+void uzrs_md3_draw_instanced(struct WgpuFfiContext *ctx,
+                             uint32_t id,
+                             uint32_t texture,
+                             const float *projection,
+                             const float *matrices,
+                             uint32_t count);
+
+/**
+ * Cria uma textura BGRA8 com níveis de mip opcionais.
+ */
+uint32_t uzrs_texture_create_bgra(struct WgpuFfiContext *ctx,
+                                  uint32_t width,
+                                  uint32_t height,
+                                  const uint8_t *pixels,
+                                  bool mipmap);
+
+/**
+ * Controla os diagnósticos do backend.
+ */
+void uzrs_wgpu_set_debug(bool enabled);
+
+/**
+ * Lista de triângulos de modelo sem index buffer, usada por OBJ e outros modelos.
+ */
+void uzrs_draw3d_model_arrays(struct WgpuFfiContext *ctx,
+                              uint32_t vertex_buffer,
+                              uint32_t texture,
+                              int32_t first_vertex,
+                              int32_t next_vertex,
+                              uint32_t count,
+                              float interpolation,
+                              const float *projection);
+
+/**
+ * Define a resolução interna e o retângulo de apresentação em pixels da janela.
+ */
+void uzrs_wgpu_set_render_size(struct WgpuFfiContext *ctx,
+                               uint32_t width,
+                               uint32_t height,
+                               int32_t left,
+                               int32_t top,
+                               uint32_t out_width,
+                               uint32_t out_height,
+                               bool linear);
 
 #ifdef __cplusplus
 }  // extern "C"

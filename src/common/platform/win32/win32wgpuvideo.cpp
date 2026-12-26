@@ -15,6 +15,9 @@
 #include "i_mainwindow.h"
 #include "common/rendering/wgpu/wgpu_framebuffer.h"
 #include "uzdoom_renderer_wgpu.h"
+#include "c_cvars.h"
+
+EXTERN_CVAR(Bool, r_wgpu_debug)
 
 Win32WgpuVideo::Win32WgpuVideo()
 {
@@ -27,6 +30,7 @@ Win32WgpuVideo::Win32WgpuVideo()
 
 	HINSTANCE hinstance = GetModuleHandle(nullptr);
 
+	uzrs_wgpu_set_debug(r_wgpu_debug);
 	mContext = uzrs_wgpu_create(hwnd, hinstance, (uint32_t)rc.right, (uint32_t)rc.bottom);
 	if (!mContext)
 	{

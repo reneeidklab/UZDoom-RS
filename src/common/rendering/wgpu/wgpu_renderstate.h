@@ -27,7 +27,7 @@ public:
 	explicit WgpuRenderState(WgpuFfiContext* ctx);
 	void SetWorldRenderingReady(bool ready) { mWorldRenderingReady = ready; }
 
-	// Recebe a projeção (mat4x4, 64 bytes, coluna) de um bloco de viewpoint.
+	// Recebe o bloco de projeção e view (duas mat4x4, 128 bytes) de um bloco de viewpoint.
 	void SetProjection(const uint8_t* bytes);
 	// Lê uGlobVis e uPalLightLevels do bloco de viewpoint (offsets 224 e 228).
 	void SetViewpointLighting(const uint8_t* bytes, size_t length);
@@ -79,4 +79,7 @@ private:
 	int mPalLightLevels = 0;
 	FLightBuffer* mLightBuffer = nullptr;
 	float mCameraPos[3] = { 0.0f, 0.0f, 0.0f };
+	// Último estado enviado ao Rust. Evita a chamada FFI quando nada mudou.
+	WgpuRenderStateC mLastSynced{};
+	bool mSyncValid = false;
 };

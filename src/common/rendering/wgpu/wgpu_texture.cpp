@@ -72,35 +72,25 @@ unsigned int WgpuHardwareTexture::CreateTexture(unsigned char* buffer, int w, in
 	const size_t texels = (size_t)w * (size_t)h;
 	const size_t texelSize = (size_t)(mTexelSize > 0 ? mTexelSize : 4);
 
-	std::vector<uint8_t> rgba(texels * 4);
-	for (size_t i = 0; i < texels; i++)
+	// A saída de CreateTexBuffer usa BGRA8. O formato da textura GPU aceita esses bytes.
+	const uint8_t* upload = src;
+	if (texelSize != 4)
 	{
-		const uint8_t* p = src + i * texelSize;
-		uint8_t* d = &rgba[i * 4];
-		if (texelSize >= 4)
+		mUpload.resize(texels * 4);
+		for (size_t i = 0; i < texels; ++i)
 		{
-			// A engine entrega BGRA (GetBgraBitmap); o wgpu usa RGBA.
-			d[0] = p[2];
-			d[1] = p[1];
-			d[2] = p[0];
-			d[3] = p[3];
+			const uint8_t* p = src + i * texelSize;
+			uint8_t* d = mUpload.data() + i * 4;
+			if (texelSize == 3)
+			{
+				d[0] = p[0]; d[1] = p[1]; d[2] = p[2]; d[3] = 255;
+			}
+			else
+				d[0] = d[1] = d[2] = d[3] = p[0];
 		}
-		else if (texelSize == 3)
-		{
-			d[0] = p[2];
-			d[1] = p[1];
-			d[2] = p[0];
-			d[3] = 255;
-		}
-		else
-		{
-			// Um canal: replicado, para que .r, .a e o cinza funcionem.
-			// Texturas indexadas (paleta) ainda não são traduzidas para cor.
-			d[0] = d[1] = d[2] = d[3] = p[0];
-		}
+		upload = mUpload.data();
 	}
-
 	DestroyGpu();
-	mGpuId = uzrs_texture_create(mCtx, (uint32_t)w, (uint32_t)h, rgba.data());
+	mGpuId = uzrs_texture_create_bgra(mCtx, (uint32_t)w, (uint32_t)h, upload, mipmap);
 	return mGpuId;
 }

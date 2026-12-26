@@ -6,10 +6,16 @@ pub async fn request_device(
 
     let descriptor = DeviceDescriptor {
         label: Some("UZDoom-RS Device"),
-        required_features: if adapter.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL) {
-            wgpu::Features::DEPTH_CLIP_CONTROL
-        } else {
-            wgpu::Features::empty()
+        required_features: {
+            let mut features = wgpu::Features::empty();
+            if adapter.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL) {
+                features |= wgpu::Features::DEPTH_CLIP_CONTROL;
+            }
+            // Preparado para medição de tempo na GPU (Fase 0). Só é pedido se o adapter oferecer.
+            if adapter.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+                features |= wgpu::Features::TIMESTAMP_QUERY;
+            }
+            features
         },
         required_limits: wgpu::Limits {
             max_bind_groups: 5,
@@ -27,8 +33,8 @@ pub async fn request_device(
             format!("Failed to create GPU device: {error}")
         })?;
 
-    println!("UZDoom-RS: Device created!");
-    println!("UZDoom-RS: Queue created!");
+    if crate::debug_enabled() { println!("UZDoom-RS: Device created!"); }
+    if crate::debug_enabled() { println!("UZDoom-RS: Queue created!"); }
 
     Ok((device, queue))
 }

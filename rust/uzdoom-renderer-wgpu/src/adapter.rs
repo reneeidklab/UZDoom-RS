@@ -22,7 +22,7 @@ pub async fn request_adapter_for_surface(
         .map_err(|error| format!("Failed to find GPU adapter: {error}"))?;
 
     let info = adapter.get_info();
-    println!("UZDoom-RS wgpu adapter: {} ({:?})", info.name, info.backend);
+    if crate::debug_enabled() { println!("UZDoom-RS wgpu adapter: {} ({:?})", info.name, info.backend); }
 
     Ok(adapter)
 }
@@ -42,13 +42,13 @@ pub async fn request_adapter(
 
     let info = adapter.get_info();
 
-    println!("========== UZDoom-RS GPU ==========");
-    println!("Name: {}", info.name);
-    println!("Vendor: {}", info.vendor);
-    println!("Device: {}", info.device);
-    println!("Backend: {:?}", info.backend);
-    println!("Device type: {:?}", info.device_type);
-    println!("===================================");
+    if crate::debug_enabled() { println!("========== UZDoom-RS GPU =========="); }
+    if crate::debug_enabled() { println!("Name: {}", info.name); }
+    if crate::debug_enabled() { println!("Vendor: {}", info.vendor); }
+    if crate::debug_enabled() { println!("Device: {}", info.device); }
+    if crate::debug_enabled() { println!("Backend: {:?}", info.backend); }
+    if crate::debug_enabled() { println!("Device type: {:?}", info.device_type); }
+    if crate::debug_enabled() { println!("==================================="); }
 
     Ok(adapter)
 }

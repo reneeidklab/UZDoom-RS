@@ -1,15 +1,19 @@
-struct Viewpoint {
-    projection: mat4x4<f32>,           // 0
-    view: mat4x4<f32>,                 // 64
-    alpha: vec4<f32>,                  // 128: x = limiar de alpha (AlphaFunc)
-    model: mat4x4<f32>,                // 144: matriz de modelo do desenho (identidade fora de modelos)
-    light: vec4<f32>,                  // 208: x = nível de luz do setor (<0 = sem luz), y = globVis
-    pal: vec4<u32>,                    // 224: x = uPalLightLevels
-    vcolor: vec4<f32>,                 // 240: cor do vértice (uVertexColor)
-    dynlight: vec4<f32>,               // 256: xyz = uDynLightColor, w = uLightIndex (-1 = nenhuma)
-    camera: vec4<f32>,                 // 272: posição da câmera no mundo (uCameraPos)
+struct DrawUniform {
+    model: mat4x4<f32>,
+    alpha: vec4<f32>,
+    light: vec4<f32>,
+    vcolor: vec4<f32>,
 };
-@group(0) @binding(0) var<uniform> viewpoint: Viewpoint;
+struct FrameUniform {
+    projection: mat4x4<f32>,
+    view: mat4x4<f32>,
+    light: vec4<f32>,
+    pal: vec4<u32>,
+    dynlight: vec4<f32>,
+    camera: vec4<f32>,
+};
+@group(0) @binding(0) var<uniform> viewpoint: DrawUniform;
+@group(3) @binding(0) var<uniform> frame: FrameUniform;
 @group(1) @binding(0) var draw_texture: texture_2d<f32>;
 @group(1) @binding(1) var draw_sampler: sampler;
 // Buffer de luzes da engine (FLightBuffer): cabeçalho + 4 vec4 por luz.
@@ -25,11 +29,11 @@ struct Out {
     @location(2) wpos: vec3<f32>,
 };
 
-fn transform(position: vec3<f32>) -> Out {
+fn transform_model(position: vec3<f32>, model: mat4x4<f32>) -> Out {
     var o: Out;
-    let world = viewpoint.model * vec4<f32>(position, 1.0);
-    let eye = viewpoint.view * world;
-    let clip = viewpoint.projection * eye;
+    let world = model * vec4<f32>(position, 1.0);
+    let eye = frame.view * world;
+    let clip = frame.projection * eye;
     // UZDoom's matrices use OpenGL NDC depth (-1..1); WGPU uses (0..1).
     // Convert after projection, before rasterization/depth testing.
     o.position = vec4<f32>(clip.x, clip.y, clip.z * 0.5 + clip.w * 0.5, clip.w);
@@ -38,15 +42,19 @@ fn transform(position: vec3<f32>) -> Out {
     return o;
 }
 
+fn transform(position: vec3<f32>) -> Out {
+    return transform_model(position, viewpoint.model);
+}
+
 @vertex fn vs_main(v: In) -> Out {
     var o = transform(v.position);
     o.uv = v.uv;
     return o;
 }
 
-struct ModelIn { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) packed_normal: u32 };
+struct ModelIn { @location(4) m0: vec4<f32>, @location(5) m1: vec4<f32>, @location(6) m2: vec4<f32>, @location(7) m3: vec4<f32>, @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) packed_normal: u32, @location(3) next_position: vec3<f32> };
 @vertex fn vs_model(v: ModelIn) -> Out {
-    var o = transform(v.position);
+    var o = transform_model(v.position + (v.next_position - v.position) * viewpoint.alpha.y, mat4x4<f32>(v.m0, v.m1, v.m2, v.m3));
     o.uv = v.uv;
     return o;
 }
@@ -55,10 +63,10 @@ struct ModelIn { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @
 // uPalLightLevels. Devolve o índice de colormap normalizado: 0 = claro, 1 = escuro.
 fn zdoom_colormap(light: f32, z: f32) -> f32 {
     let L = light * 255.0;
-    let vis = min(viewpoint.light.y / max(z, 0.0001), 24.0 / 32.0);
+    let vis = min(frame.light.y / max(z, 0.0001), 24.0 / 32.0);
     let shade = 2.0 - (L + 12.0) / 128.0;
     var colormap = (shade - vis) * 31.0;
-    if ((viewpoint.pal.x & 0xffu) != 0u) {
+    if ((frame.pal.x & 0xffu) != 0u) {
         colormap = floor(colormap) + 0.5;
     }
     return clamp(colormap, 0.0, 31.0) / 32.0;
@@ -109,7 +117,7 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     // Normal geométrica pela derivada da posição (os vértices não trazem normal).
     // Derivadas só em fluxo uniforme: calculadas antes de qualquer discard.
     var normal = normalize(cross(dpdx(v.wpos), dpdy(v.wpos)));
-    if (dot(normal, viewpoint.camera.xyz - v.wpos) < 0.0) {
+    if (dot(normal, frame.camera.xyz - v.wpos) < 0.0) {
         normal = -normal;
     }
 
@@ -126,9 +134,9 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     }
 
     // Luzes dinâmicas (ProcessMaterialLight de material_normal.fp).
-    var dyn = viewpoint.dynlight.rgb;
+    var dyn = frame.dynlight.rgb;
     var addl = vec3<f32>(0.0);
-    let idx = i32(viewpoint.dynlight.w);
+    let idx = i32(viewpoint.light.y);
     if (idx >= 0) {
         let hdr = vec4<i32>(lights[u32(idx)]) + vec4<i32>(idx + 1);
         // Moduladas: [x, y); subtrativas: [y, z); aditivas: [z, w).

@@ -17,6 +17,7 @@
 #include "uzdoom_renderer_wgpu.h"
 
 #include "v_video.h"
+#include "r_videoscale.h"
 #include "v_draw.h"
 #include "v_2ddrawer.h"
 #include "flatvertices.h"
@@ -26,7 +27,8 @@
 #include "hw_viewpointbuffer.h"
 #include "printf.h"
 
-// Diagnóstico temporário: resumo a cada N frames, visível no console (-stdout).
+CVAR(Bool, r_wgpu_debug, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+
 static int wgpuDiagFrame = 0;
 static const int WGPU_DIAG_EVERY = 60;
 
@@ -123,6 +125,10 @@ void WgpuRenderDevice::Update()
 		mLastWidth = w;
 		mLastHeight = h;
 	}
+	uzrs_wgpu_set_debug(r_wgpu_debug);
+	const auto& box = mOutputLetterbox;
+	uzrs_wgpu_set_render_size(mContext, (uint32_t)GetWidth(), (uint32_t)GetHeight(),
+		box.left, box.top, (uint32_t)max(0, box.width), (uint32_t)max(0, box.height), ViewportLinearScale());
 
 	// A engine só monta a lista 2D em twod e chama Update(). Quem desenha é o
 	// backend: o GL faz isso no Flush(). Então executamos o Draw2D aqui.
@@ -131,12 +137,12 @@ void WgpuRenderDevice::Update()
 
 	auto clamp01 = [](float v) { return v < 0.f ? 0.f : (v > 1.f ? 1.f : v); };
 
-	if (wgpuDiagFrame % WGPU_DIAG_EVERY == 0)
+	if (r_wgpu_debug && wgpuDiagFrame % WGPU_DIAG_EVERY == 0)
 	{
 		uint32_t stats[3] = { 0, 0, 0 };
 		uzrs_wgpu_debug_stats(mContext, stats);
-		Printf("wgpu diag: frame %d Update: pending=%u textures=%u buffers=%u client=%dx%d twod_cmds=%d\n",
-			wgpuDiagFrame, stats[0], stats[1], stats[2], w, h, twod ? twod->DrawCount() : 0);
+		Printf("wgpu diag: frame %d Update: pending=%u textures=%u buffers=%u client=%dx%d render=%dx%d twod_cmds=%d\n",
+			wgpuDiagFrame, stats[0], stats[1], stats[2], w, h, GetWidth(), GetHeight(), twod ? twod->DrawCount() : 0);
 	}
 	wgpuDiagFrame++;
 
@@ -146,9 +152,20 @@ void WgpuRenderDevice::Update()
 		(double)clamp01(mSceneClearColor[2]),
 		(double)clamp01(mSceneClearColor[3]));
 
+	if (r_wgpu_debug && (wgpuDiagFrame - 1) % WGPU_DIAG_EVERY == 0)
+	{
+		WgpuRenderStats stats{};
+		if (uzrs_render_stats(mContext, &stats))
+			Printf("wgpu render: commands=%llu draws=%llu pipelines=%llu instances=%llu buffer_writes=%llu\n",
+				(unsigned long long)stats.commands, (unsigned long long)stats.draws,
+				(unsigned long long)stats.pipeline_changes, (unsigned long long)stats.instances,
+				(unsigned long long)stats.buffer_writes);
+	}
+
 	// Os desenhos deste frame já foram enviados; sem limpar, se acumulariam.
 	if (twod)
 		twod->Clear();
+	Super::Update();
 }
 
 void WgpuRenderDevice::Draw2D()

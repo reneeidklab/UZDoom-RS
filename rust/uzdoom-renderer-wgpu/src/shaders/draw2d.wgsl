@@ -10,7 +10,7 @@ struct Viewpoint {
     view: mat4x4<f32>,
 };
 
-@group(0) @binding(0)
+@group(3) @binding(0)
 var<uniform> viewpoint: Viewpoint;
 
 @group(1) @binding(0)

@@ -24,3 +24,9 @@ pub mod light_buffer;
 pub mod ffi;
 pub mod draw2d;
 pub mod model_loader;
+mod present;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+static WGPU_DEBUG: AtomicBool = AtomicBool::new(false);
+pub fn debug_enabled() -> bool { WGPU_DEBUG.load(Ordering::Relaxed) }
+pub fn set_debug(enabled: bool) { WGPU_DEBUG.store(enabled, Ordering::Relaxed); }

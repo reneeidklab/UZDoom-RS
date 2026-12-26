@@ -47,4 +47,5 @@ private:
 	int mHeight = 0;
 	uint32_t mGpuId = 0;
 	std::vector<uint8_t> mBuffer;
+	std::vector<uint8_t> mUpload;
 };

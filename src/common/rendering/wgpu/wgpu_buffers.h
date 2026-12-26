@@ -29,17 +29,9 @@ enum WgpuBufferKindId : uint32_t
 	WgpuBufferKind_Data = 2,
 };
 
-// Interface comum para acessar o identificador do objeto na GPU.
-class WgpuGpuBufferBase
-{
-public:
-	virtual ~WgpuGpuBufferBase() = default;
-	virtual uint32_t GetGpuId() const = 0;
-};
-
 // Implementação comum. Base é IVertexBuffer, IIndexBuffer ou IDataBuffer.
 template<class Base>
-class WgpuBufferImpl : public Base, public WgpuGpuBufferBase
+class WgpuBufferImpl : public Base
 {
 public:
 	WgpuBufferImpl(WgpuFfiContext* ctx, WgpuBufferKindId kind)
@@ -111,7 +103,7 @@ public:
 			GpuWrite(0, mShadow.size());
 	}
 
-	uint32_t GetGpuId() const override
+	uint32_t GetGpuId() const
 	{
 		return mGpuId;
 	}
@@ -151,7 +143,7 @@ class WgpuVertexBuffer : public WgpuBufferImpl<IVertexBuffer>
 {
 public:
 	using WgpuBufferImpl<IVertexBuffer>::WgpuBufferImpl;
-	bool UsesCpuModelInterpolation() const override { return true; }
+	bool UsesCpuModelInterpolation() const override { return false; }
 
 	// O layout dos vértices é fixo no pipeline 2D (TwoDVertex). O 3D terá o seu.
 	void SetFormat(int numBindingPoints, int numAttributes, size_t stride, const FVertexBufferAttribute* attrs) override

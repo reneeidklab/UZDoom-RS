@@ -23,10 +23,6 @@
 #include "hw_lightbuffer.h"
 #include "wgpu_buffers.h"
 
-// Diagnóstico temporário: primeiros desenhos e desenhos descartados.
-static int wgpuDiagDraws = 0;
-static const int WGPU_DIAG_DRAW_LIMIT = 200;
-
 WgpuRenderState::WgpuRenderState(WgpuFfiContext* ctx)
 	: mCtx(ctx)
 {
@@ -54,12 +50,6 @@ void WgpuRenderState::SetViewpointLighting(const uint8_t* bytes, size_t length)
 	memcpy(mCameraPos, bytes + 192, sizeof(mCameraPos));
 }
 
-static uint32_t GpuIdOf(IBuffer* buffer)
-{
-	WgpuGpuBufferBase* gpu = dynamic_cast<WgpuGpuBufferBase*>(buffer);
-	return gpu ? gpu->GetGpuId() : 0;
-}
-
 uint32_t WgpuRenderState::CurrentTextureId()
 {
 	// mTextureEnabled e mMaterial são membros protegidos de FRenderState.
@@ -68,7 +58,7 @@ uint32_t WgpuRenderState::CurrentTextureId()
 
 	MaterialLayerInfo* layerInfo = nullptr;
 	IHardwareTexture* layer = mMaterial.mMaterial->GetLayer(0, mMaterial.mTranslation, &layerInfo);
-	WgpuHardwareTexture* texture = dynamic_cast<WgpuHardwareTexture*>(layer);
+	WgpuHardwareTexture* texture = static_cast<WgpuHardwareTexture*>(layer);
 	if (!texture)
 		return 0;
 
@@ -119,7 +109,7 @@ void WgpuRenderState::SyncRenderState()
 	s.light_buffer = 0;
 	if (mLightBuffer)
 	{
-		if (auto* gpu = dynamic_cast<WgpuGpuBufferBase*>(mLightBuffer->GetBuffer()))
+		if (auto* gpu = static_cast<WgpuDataBuffer*>(mLightBuffer->GetBuffer()))
 			s.light_buffer = gpu->GetGpuId();
 	}
 	s.light_index = mLightIndex;
@@ -130,6 +120,10 @@ void WgpuRenderState::SyncRenderState()
 	s.camera[1] = mCameraPos[1];
 	s.camera[2] = mCameraPos[2];
 
+	if (mSyncValid && memcmp(&s, &mLastSynced, sizeof(s)) == 0)
+		return;
+	mLastSynced = s;
+	mSyncValid = true;
 	uzrs_set_render_state(mCtx, &s);
 }
 
@@ -137,11 +131,22 @@ void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 {
 	if (!mCtx || count <= 0 || index < 0 || !mWorldRenderingReady)
 		return;
-	auto* vertexBuffer = dynamic_cast<WgpuVertexBuffer*>(mVertexBuffer);
+	auto* vertexBuffer = static_cast<WgpuVertexBuffer*>(mVertexBuffer);
+	// OBJ e outros modelos podem usar listas de triângulos sem index buffer.
+	if (vertexBuffer && vertexBuffer->Stride() == sizeof(FModelVertex) && dt == DT_Triangles)
+	{
+		const uint32_t vertices = vertexBuffer->GetGpuId();
+		if (!vertices) return;
+		SyncRenderState();
+		uzrs_draw3d_model_arrays(mCtx, vertices, CurrentTextureId(),
+			mVertexOffsets[0] + index, mVertexOffsets[1] + index, (uint32_t)count,
+			GetInterpolationFactor(), mProjection);
+		return;
+	}
 	// Céu (FSkyVertex, stride 36): tem pipeline próprio. Antes era descartado aqui.
 	if (vertexBuffer && vertexBuffer->Stride() == sizeof(FSkyVertex))
 	{
-		const uint32_t skyVertices = GpuIdOf(mVertexBuffer);
+		const uint32_t skyVertices = vertexBuffer->GetGpuId();
 		if (!skyVertices)
 			return;
 		SyncRenderState();
@@ -151,16 +156,8 @@ void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 	}
 	if (!vertexBuffer || vertexBuffer->Stride() != sizeof(FFlatVertex))
 		return;
-	const uint32_t vertices = GpuIdOf(mVertexBuffer);
+	const uint32_t vertices = vertexBuffer->GetGpuId();
 	if (!vertices) return;
-	static int wallDiag = 0;
-	if (wallDiag < 24)
-	{
-		Printf("wgpu wall draw: dt=%d vb=%u stride=%zu offset=%d count=%d tex=%u proj=(%.3f %.3f %.3f %.3f)\n",
-			dt, vertices, vertexBuffer->Stride(), index, count, CurrentTextureId(),
-			mProjection[0], mProjection[5], mProjection[10], mProjection[14]);
-		wallDiag++;
-	}
 	if (dt == DT_Triangles)
 	{
 		// Lista de triângulos: não é fan nem strip. Antes era tratada como fan e saía geometria errada.
@@ -178,24 +175,16 @@ void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 	if ((dt != DT_Triangles && dt != DT_Lines) || !mCtx || index < 0 || count <= 0)
 		return;
 
-	auto* vertexBuffer = dynamic_cast<WgpuVertexBuffer*>(mVertexBuffer);
+	auto* vertexBuffer = static_cast<WgpuVertexBuffer*>(mVertexBuffer);
 	if (!vertexBuffer)
 	{
 		mSkipped3D++;
 		return;
 	}
 
-	const uint32_t vertices = GpuIdOf(mVertexBuffer);
-	const uint32_t indices = GpuIdOf(mIndexBuffer);
+	const uint32_t vertices = vertexBuffer->GetGpuId();
+	const uint32_t indices = mIndexBuffer ? static_cast<WgpuIndexBuffer*>(mIndexBuffer)->GetGpuId() : 0;
 	const uint32_t texture = CurrentTextureId();
-
-	if (wgpuDiagDraws < WGPU_DIAG_DRAW_LIMIT)
-	{
-		Printf("wgpu diag: draw vb=%u ib=%u tex=%u index=%d count=%d base=%d scissor=%d proj[0]=%.4f proj[5]=%.4f proj[12]=%.2f proj[13]=%.2f\n",
-			vertices, indices, texture, index, count, (int)mVertexOffsets[0], (int)mScissorEnabled,
-			mProjection[0], mProjection[5], mProjection[12], mProjection[13]);
-		wgpuDiagDraws++;
-	}
 
 	if (!vertices || !indices)
 		return;
@@ -231,8 +220,8 @@ void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 			mSkipped3D++;
 			return;
 		}
-		uzrs_draw3d_model_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
-			(uint32_t)count, mVertexOffsets[0], mProjection);
+		uzrs_draw3d_model_frame_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
+			(uint32_t)count, mVertexOffsets[0], mVertexOffsets[1], GetInterpolationFactor(), mProjection);
 		return;
 	}
 	if (vertexBuffer->Stride() != sizeof(F2DDrawer::TwoDVertex))

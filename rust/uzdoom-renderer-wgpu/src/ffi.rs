@@ -17,7 +17,6 @@ use crate::adapter::request_adapter_for_surface;
 use crate::device::request_device;
 use crate::draw2d::{BlendMode, BufferKind, DrawCommand, LIST_MARK, RenderState3D, Renderer2D, SKY_MARK};
 use crate::model_loader::{load_model, Md3Animator};
-use crate::vertex::Vertex;
 use crate::instance::create_instance;
 
 /// Contexto opaco criado por `uzrs_wgpu_create`.
@@ -28,10 +27,34 @@ pub struct WgpuFfiContext {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer2D,
-    depth_texture: wgpu::Texture,
-    depth_view: wgpu::TextureView,
+    presenter: crate::present::Presenter,
+    target: crate::present::Target,
+    output_rect: [u32; 4],
+    linear_scale: bool,
     md3: HashMap<u32, Md3Runtime>,
     next_md3: u32,
+}
+
+#[repr(C)]
+pub struct WgpuRenderStats {
+    pub commands: u64,
+    pub draws: u64,
+    pub pipeline_changes: u64,
+    pub instances: u64,
+    pub buffer_writes: u64,
+}
+
+/// Contadores do último frame enviado ao backend.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_render_stats(ctx: *const WgpuFfiContext, out: *mut WgpuRenderStats) -> bool {
+    let (Some(ctx), Some(out)) = (unsafe { ctx.as_ref() }, unsafe { out.as_mut() }) else { return false; };
+    let s = ctx.renderer.last_stats;
+    *out = WgpuRenderStats {
+        commands: s.commands as u64, draws: s.draws as u64,
+        pipeline_changes: s.pipeline_changes as u64, instances: s.instances as u64,
+        buffer_writes: s.buffer_writes as u64,
+    };
+    true
 }
 
 struct Md3Runtime { animator: Md3Animator, vertex_buffer: u32, index_buffer: u32 }
@@ -50,7 +73,7 @@ impl WgpuFfiContext {
         let mut win32 = Win32WindowHandle::new(hwnd_value);
         win32.hinstance = NonZeroIsize::new(hinstance as isize);
 
-        let target = unsafe {
+        let target = {
             wgpu::SurfaceTargetUnsafe::RawHandle {
                 raw_display_handle: Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
                 raw_window_handle: RawWindowHandle::Win32(win32),
@@ -81,14 +104,32 @@ impl WgpuFfiContext {
             });
         device.on_uncaptured_error(uncaptured);
 
-        let config = surface
+        let caps = surface.get_capabilities(&adapter);
+        let mut config = surface
             .get_default_config(&adapter, width.max(1), height.max(1))
             .ok_or_else(|| "A superfície não suporta a configuração padrão".to_string())?;
 
+        // Formato não sRGB: draw2d.wgsl não converte cor, então uma superfície sRGB clareia tudo.
+        if caps.formats.contains(&wgpu::TextureFormat::Bgra8Unorm) {
+            config.format = wgpu::TextureFormat::Bgra8Unorm;
+        } else if caps.formats.contains(&wgpu::TextureFormat::Rgba8Unorm) {
+            config.format = wgpu::TextureFormat::Rgba8Unorm;
+        }
+
+        // Sem limite de FPS pelo vsync quando disponível. Fifo continua sendo o modo garantido.
+        if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
+            config.present_mode = wgpu::PresentMode::Mailbox;
+        } else if caps.present_modes.contains(&wgpu::PresentMode::Immediate) {
+            config.present_mode = wgpu::PresentMode::Immediate;
+        }
+        if crate::debug_enabled() { eprintln!("UZDoom-RS wgpu: formato {:?}, apresentação {:?}", config.format, config.present_mode); }
+
         surface.configure(&device, &config);
 
-        let renderer = Renderer2D::new(&device, &queue, config.format);
-        let (depth_texture, depth_view) = create_depth(&device, width.max(1), height.max(1));
+        let mut renderer = Renderer2D::new(&device, &queue, config.format);
+        renderer.warm_pipelines(&device);
+        let presenter = crate::present::Presenter::new(&device, config.format);
+        let target = presenter.target(&device, (width.max(1), height.max(1)));
 
         Ok(Self {
             _instance: instance,
@@ -97,8 +138,9 @@ impl WgpuFfiContext {
             queue,
             config,
             renderer,
-            depth_texture,
-            depth_view,
+            presenter, target,
+            output_rect: [0, 0, width.max(1), height.max(1)],
+            linear_scale: false,
             md3: HashMap::new(), next_md3: 1,
         })
     }
@@ -110,9 +152,6 @@ impl WgpuFfiContext {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
-        let (depth_texture, depth_view) = create_depth(&self.device, width, height);
-        self.depth_texture = depth_texture;
-        self.depth_view = depth_view;
     }
 
     /// Executa os comandos 2D pendentes e apresenta o frame.
@@ -142,28 +181,18 @@ impl WgpuFfiContext {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let size = (self.config.width, self.config.height);
-
-        self.renderer
-            .render(&self.device, &self.queue, &view, size, clear, &self.depth_view);
+        let window_size = (self.config.width, self.config.height);
+        if self.target.size == window_size && self.output_rect == [0, 0, window_size.0, window_size.1] {
+            self.renderer.render(&self.device, &self.queue, &view, window_size, clear, &self.target.depth);
+        } else {
+            self.renderer.render(&self.device, &self.queue, &self.target.color, self.target.size, clear, &self.target.depth);
+            self.presenter.present(&self.device, &self.queue, &self.target, &view, self.output_rect, self.linear_scale);
+        }
         self.queue.present(frame);
     }
 }
 
 fn projection32(p: *const f32) -> Option<[f32;32]> { if p.is_null(){return None} let mut a=[0.0;32]; unsafe{std::ptr::copy_nonoverlapping(p,a.as_mut_ptr(),32)} Some(a) }
-
-fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("UZDoom-RS Depth Buffer"),
-        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
-        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Depth24Plus,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[], texture_binding_view_dimension: None,
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    (texture, view)
-}
 
 /// Último erro da camada FFI. Lido pelo C++ com `uzrs_wgpu_last_error`,
 /// porque o executável da UZDoom não tem console para o `eprintln!`.
@@ -171,14 +200,19 @@ static LAST_ERROR: Mutex<String> = Mutex::new(String::new());
 
 fn set_last_error(message: impl Into<String>) {
     let message = message.into();
-    eprintln!("UZDoom-RS wgpu: {message}");
+    if crate::debug_enabled() { eprintln!("UZDoom-RS wgpu: {message}"); }
     if let Ok(mut slot) = LAST_ERROR.lock() {
         *slot = message;
     }
 }
 
 fn guard<F: FnOnce()>(f: F) {
-    let _ = catch_unwind(AssertUnwindSafe(f));
+    if let Err(payload) = catch_unwind(AssertUnwindSafe(f)) {
+        let message = payload.downcast_ref::<&str>().copied()
+            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("panic desconhecido");
+        set_last_error(format!("panic na FFI: {message}"));
+    }
 }
 
 /// Copia a última mensagem de erro para `buffer` (terminada em NUL).
@@ -241,7 +275,11 @@ pub extern "C" fn uzrs_wgpu_resize(ctx: *mut WgpuFfiContext, width: u32, height:
 pub extern "C" fn uzrs_wgpu_end_frame(ctx: *mut WgpuFfiContext, r: f64, g: f64, b: f64, a: f64) {
     guard(|| {
         if let Some(c) = unsafe { ctx.as_mut() } {
-            c.present(wgpu::Color { r, g, b, a });
+            let result = catch_unwind(AssertUnwindSafe(|| c.present(wgpu::Color { r, g, b, a })));
+            if let Err(payload) = result {
+                c.renderer.clear_commands();
+                std::panic::resume_unwind(payload);
+            }
         }
     });
 }
@@ -377,7 +415,7 @@ pub extern "C" fn uzrs_texture_destroy(ctx: *mut WgpuFfiContext, id: u32) {
 /// - `texture` 0 usa a textura branca.
 /// - `scissor` aponta para 4 inteiros (x, y, w, h, origem inferior esquerda) ou NULL.
 /// - `blend` 0 = alpha, 1 = aditivo.
-/// - `projection` aponta para 16 floats (matriz 4x4 em ordem de coluna).
+/// - `projection` aponta para 32 floats: projeção e view, duas matrizes 4x4 em ordem de coluna.
 #[unsafe(no_mangle)]
 pub extern "C" fn uzrs_draw2d_indexed(
     ctx: *mut WgpuFfiContext,
@@ -601,6 +639,7 @@ pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, state: *const 
                 light_index: s.light_index,
                 dyn_light: s.dyn_light,
                 camera: s.camera,
+                ..RenderState3D::default()
             });
         }
     });
@@ -608,13 +647,152 @@ pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, state: *const 
 
 /// Loads an MD3 animation and allocates its GPU vertex/index buffers.
 #[unsafe(no_mangle)]
-pub extern "C" fn uzrs_md3_create(ctx:*mut WgpuFfiContext, data:*const u8, len:u64, fps:f32)->u32 { if data.is_null(){return 0} let mut out=0; guard(|| if let Some(c)=unsafe{ctx.as_mut()} { let bytes=unsafe{std::slice::from_raw_parts(data,len as usize)}; let Ok(model)=load_model("model.md3",bytes) else{return}; let Ok(anim)=Md3Animator::new(model,fps) else{return}; let vb=c.renderer.create_buffer(&c.device,BufferKind::Vertex,(anim.model.frames[0].len()*std::mem::size_of::<Vertex>()) as u64); let ib=c.renderer.create_buffer(&c.device,BufferKind::Index,(anim.model.indices.len()*4) as u64); let vv=anim.sample(); c.renderer.write_buffer(&c.queue,vb,0,&crate::model_loader::model_vertex_bytes(&vv)); c.renderer.write_buffer(&c.queue,ib,0,bytemuck::cast_slice(&anim.model.indices)); let mut id=c.next_md3; while c.md3.contains_key(&id){id=id.wrapping_add(1).max(1)} c.next_md3=id.wrapping_add(1); c.md3.insert(id,Md3Runtime{animator:anim,vertex_buffer:vb,index_buffer:ib}); out=id; }); out }
+pub extern "C" fn uzrs_md3_create(ctx: *mut WgpuFfiContext, name: *const std::ffi::c_char,
+    data: *const u8, len: u64, fps: f32) -> u32 {
+    if data.is_null() || name.is_null() || len > isize::MAX as u64 { return 0; }
+    let mut out = 0;
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        let Ok(name) = (unsafe { std::ffi::CStr::from_ptr(name) }).to_str() else { return; };
+        let bytes = unsafe { std::slice::from_raw_parts(data, len as usize) };
+        let Ok(model) = load_model(name, bytes) else { set_last_error("md3: falha ao ler o modelo"); return; };
+        let Ok(animator) = Md3Animator::new(model, fps) else { set_last_error("md3: animação inválida"); return; };
+        let mut vertices = Vec::new();
+        for frame in &animator.model.frames { vertices.extend_from_slice(&crate::model_loader::model_vertex_bytes(frame)); }
+        let vb = c.renderer.create_buffer(&c.device, BufferKind::Vertex, vertices.len() as u64);
+        let ib = c.renderer.create_buffer(&c.device, BufferKind::Index, (animator.model.indices.len() * 4) as u64);
+        c.renderer.write_buffer(&c.queue, vb, 0, &vertices);
+        c.renderer.write_buffer(&c.queue, ib, 0, bytemuck::cast_slice(&animator.model.indices));
+        let mut id = c.next_md3;
+        while c.md3.contains_key(&id) { id = id.wrapping_add(1).max(1); }
+        c.next_md3 = id.wrapping_add(1);
+        c.md3.insert(id, Md3Runtime { animator, vertex_buffer: vb, index_buffer: ib });
+        out = id;
+    });
+    out
+}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn uzrs_md3_advance(ctx:*mut WgpuFfiContext,id:u32,seconds:f32){guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.get_mut(&id){m.animator.advance(seconds);let v=m.animator.sample();c.renderer.write_buffer(&c.queue,m.vertex_buffer,0,&crate::model_loader::model_vertex_bytes(&v));}})}
+pub extern "C" fn uzrs_md3_advance(ctx: *mut WgpuFfiContext, id: u32, seconds: f32) {
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        if let Some(m) = c.md3.get_mut(&id) { m.animator.advance(seconds); }
+    });
+}
 
 #[unsafe(no_mangle)]
-pub extern "C" fn uzrs_md3_draw(ctx:*mut WgpuFfiContext,id:u32,texture:u32,projection:*const f32){let Some(p)=projection32(projection)else{return};guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.get(&id){let count=m.animator.model.indices.len() as u32;c.renderer.push_command(DrawCommand{vertex_buffer:m.vertex_buffer,index_buffer:m.index_buffer,texture,index_offset:0,index_count:count,base_vertex:0,scissor:None,blend:BlendMode::Alpha,projection:p,is_3d:true,indexed:true,strip:false,model_vertex:true});}})}
+pub extern "C" fn uzrs_md3_draw(ctx: *mut WgpuFfiContext, id: u32, texture: u32, projection: *const f32) {
+    let Some(p) = projection32(projection) else { return; };
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        if let Some(m) = c.md3.get(&id) {
+            let frame = m.animator.frame();
+            let n = m.animator.model.frames.len();
+            let next = if frame + 1 < n { frame + 1 } else if m.animator.looping { 0 } else { frame };
+            let stride = m.animator.model.frames[0].len();
+            let t = (m.animator.time * m.animator.fps).fract();
+            c.renderer.push_command(DrawCommand { vertex_buffer: m.vertex_buffer, index_buffer: m.index_buffer,
+                texture, index_offset: 0, index_count: m.animator.model.indices.len() as u32,
+                base_vertex: (frame * stride) as i32, scissor: None, blend: BlendMode::Alpha,
+                projection: p, is_3d: true, indexed: true, strip: false, model_vertex: true });
+            c.renderer.set_last_model_frame((next * stride) as i32, t);
+        }
+    });
+}
 
 #[unsafe(no_mangle)]
 pub extern "C" fn uzrs_md3_destroy(ctx:*mut WgpuFfiContext,id:u32){guard(||if let Some(c)=unsafe{ctx.as_mut()}{if let Some(m)=c.md3.remove(&id){c.renderer.destroy_buffer(m.vertex_buffer);c.renderer.destroy_buffer(m.index_buffer);}})}
+
+/// Desenha dois frames já residentes na GPU.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d_model_frame_indexed(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
+    index_buffer: u32, texture: u32, index_offset: u32, index_count: u32,
+    first_vertex: i32, next_vertex: i32, interpolation: f32, projection: *const f32) {
+    let Some(p) = projection32(projection) else { return; };
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer, texture, index_offset,
+            index_count, base_vertex: first_vertex, scissor: None, blend: BlendMode::Alpha,
+            projection: p, is_3d: true, indexed: true, strip: false, model_vertex: true });
+        c.renderer.set_last_model_frame(next_vertex, interpolation);
+    });
+}
+
+/// Desenha instâncias de um MD3 com matrizes 4x4 em ordem de coluna.
+/// A animação atual é compartilhada pelas instâncias.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_md3_draw_instanced(ctx: *mut WgpuFfiContext, id: u32, texture: u32,
+    projection: *const f32, matrices: *const f32, count: u32) {
+    let Some(p) = projection32(projection) else { return; };
+    if matrices.is_null() || count == 0 || count as usize > isize::MAX as usize / 64 { return; }
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        if let Some(m) = c.md3.get(&id) {
+            let frame = m.animator.frame();
+            let n = m.animator.model.frames.len();
+            let next = if frame + 1 < n { frame + 1 } else if m.animator.looping { 0 } else { frame };
+            let stride = m.animator.model.frames[0].len();
+            let t = (m.animator.time * m.animator.fps).fract();
+            let matrices = unsafe { std::slice::from_raw_parts(matrices, count as usize * 16) };
+            for matrix in matrices.chunks_exact(16) {
+                c.renderer.push_command(DrawCommand {
+                    vertex_buffer: m.vertex_buffer, index_buffer: m.index_buffer, texture,
+                    index_offset: 0, index_count: m.animator.model.indices.len() as u32,
+                    base_vertex: (frame * stride) as i32, scissor: None, blend: BlendMode::Alpha,
+                    projection: p, is_3d: true, indexed: true, strip: false, model_vertex: true,
+                });
+                c.renderer.set_last_model_frame((next * stride) as i32, t);
+                c.renderer.set_last_model_matrix(matrix.try_into().unwrap());
+            }
+        }
+    });
+}
+
+/// Cria uma textura BGRA8 com níveis de mip opcionais.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_texture_create_bgra(ctx: *mut WgpuFfiContext, width: u32,
+    height: u32, pixels: *const u8, mipmap: bool) -> u32 {
+    if pixels.is_null() || width == 0 || height == 0 { return 0; }
+    let Some(len) = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4)) else { return 0; };
+    let mut id = 0;
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        let bytes = unsafe { std::slice::from_raw_parts(pixels, len) };
+        id = c.renderer.create_bgra_texture(&c.device, &c.queue, width, height, bytes, mipmap);
+    });
+    id
+}
+
+/// Controla os diagnósticos do backend.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_wgpu_set_debug(enabled: bool) { crate::set_debug(enabled); }
+
+/// Lista de triângulos de modelo sem index buffer, usada por OBJ e outros modelos.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d_model_arrays(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
+    texture: u32, first_vertex: i32, next_vertex: i32, count: u32, interpolation: f32,
+    projection: *const f32) {
+    let Some(p) = projection32(projection) else { return; };
+    if first_vertex < 0 || count == 0 { return; }
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        c.renderer.push_command(DrawCommand {
+            vertex_buffer, index_buffer: LIST_MARK, texture, index_offset: 0, index_count: count,
+            base_vertex: first_vertex, scissor: None, blend: BlendMode::Alpha, projection: p,
+            is_3d: true, indexed: false, strip: false, model_vertex: true,
+        });
+        c.renderer.set_last_model_frame(next_vertex, interpolation);
+    });
+}
+
+/// Define a resolução interna e o retângulo de apresentação em pixels da janela.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_wgpu_set_render_size(ctx: *mut WgpuFfiContext, width: u32, height: u32,
+    left: i32, top: i32, out_width: u32, out_height: u32, linear: bool) {
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        if width == 0 || height == 0 { return; }
+        let max = c.device.limits().max_texture_dimension_2d;
+        let scale = (max as f64 / width.max(height) as f64).min(1.0);
+        let size = (((width as f64 * scale) as u32).max(1), ((height as f64 * scale) as u32).max(1));
+        if c.target.size != size { c.target = c.presenter.target(&c.device, size); }
+        let x = (left as i64).clamp(0, c.config.width as i64) as u32;
+        let y = (top as i64).clamp(0, c.config.height as i64) as u32;
+        let right = (left as i64 + out_width as i64).clamp(x as i64, c.config.width as i64) as u32;
+        let bottom = (top as i64 + out_height as i64).clamp(y as i64, c.config.height as i64) as u32;
+        c.output_rect = [x, y, right - x, bottom - y];
+        c.linear_scale = linear;
+    });
+}
