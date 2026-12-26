@@ -72,10 +72,22 @@ void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 	if (!mCtx || count <= 0 || index < 0 || !mWorldRenderingReady)
 		return;
 	auto* vertexBuffer = dynamic_cast<WgpuVertexBuffer*>(mVertexBuffer);
+	// The current WGPU world shader is specifically the FFlatVertex layout.
+	// FSkyVertex and model vertices have different layouts; accepting them here
+	// makes the shader interpret their extra fields as positions/UVs, producing
+	// the large warped sky triangles seen in the screenshots.
 	if (!vertexBuffer || vertexBuffer->Stride() != sizeof(FFlatVertex))
 		return;
 	const uint32_t vertices = GpuIdOf(mVertexBuffer);
 	if (!vertices) return;
+	static int wallDiag = 0;
+	if (wallDiag < 24)
+	{
+		Printf("wgpu wall draw: dt=%d vb=%u stride=%zu offset=%d count=%d tex=%u proj=(%.3f %.3f %.3f %.3f)\n",
+			dt, vertices, vertexBuffer->Stride(), index, count, CurrentTextureId(),
+			mProjection[0], mProjection[5], mProjection[10], mProjection[14]);
+		wallDiag++;
+	}
 	uzrs_draw3d(mCtx, vertices, CurrentTextureId(), (uint32_t)index,
 		(uint32_t)count, dt == DT_TriangleStrip, mProjection);
 }
@@ -116,7 +128,7 @@ void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 			return;
 		}
 		uzrs_draw3d_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
-			(uint32_t)count, (int32_t)mVertexOffsets[0], mProjection);
+			(uint32_t)count, 0, mProjection);
 		return;
 	}
 	if (vertexBuffer->Stride() != sizeof(F2DDrawer::TwoDVertex))

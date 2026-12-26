@@ -426,6 +426,13 @@ pub extern "C" fn uzrs_draw3d(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
                 index_offset: vertex_offset, index_count: vertex_count, base_vertex: 0,
                 scissor: None, blend: BlendMode::Alpha, projection: matrix,
                 is_3d: true, indexed: false, strip: true });
+        } else if vertex_count >= 3 {
+            // TriangleFan is expanded to an explicit index buffer by the
+            // render pass. Keep the original vertex range here.
+            c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer: 0, texture,
+                index_offset: vertex_offset, index_count: vertex_count, base_vertex: 0,
+                scissor: None, blend: BlendMode::Alpha, projection: matrix,
+                is_3d: true, indexed: false, strip: false });
         }
     });
 }
