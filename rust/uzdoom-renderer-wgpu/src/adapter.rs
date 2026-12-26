@@ -5,6 +5,28 @@ use wgpu::{
     RequestAdapterOptions,
 };
 
+/// Seleciona um adaptador compatível com a superfície dada.
+/// Usado pela integração com a UZDoom, onde a surface já existe antes do adaptador.
+pub async fn request_adapter_for_surface(
+    instance: &Instance,
+    surface: &wgpu::Surface<'_>,
+) -> Result<Adapter, String> {
+    let adapter = instance
+        .request_adapter(&RequestAdapterOptions {
+            power_preference: PowerPreference::HighPerformance,
+            force_fallback_adapter: false,
+            compatible_surface: Some(surface),
+            ..Default::default()
+        })
+        .await
+        .map_err(|error| format!("Failed to find GPU adapter: {error}"))?;
+
+    let info = adapter.get_info();
+    println!("UZDoom-RS wgpu adapter: {} ({:?})", info.name, info.backend);
+
+    Ok(adapter)
+}
+
 pub async fn request_adapter(
     instance: &Instance,
 ) -> Result<Adapter, String> {

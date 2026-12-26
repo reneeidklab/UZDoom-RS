@@ -34,6 +34,9 @@
 #include "version.h"
 #include "printf.h"
 #include "win32glvideo.h"
+#ifdef HAVE_WGPU
+#include "win32wgpuvideo.h"
+#endif
 #ifdef HAVE_VULKAN
 #include "win32vulkanvideo.h"
 #endif
@@ -80,6 +83,22 @@ void I_InitGraphics ()
 		// are the active app. Huh?
 	}
 
+#ifdef HAVE_WGPU
+	if (vid_preferbackend == BACKEND_WGPU)
+	{
+		// wgpu first; on failure fall back to OpenGL.
+		try
+		{
+			Video = new Win32WgpuVideo();
+		}
+		catch (CWgpuError &error)
+		{
+			Printf(TEXTCOLOR_RED "Initialization of wgpu failed: %s\n", error.what());
+			Video = new Win32GLVideo();
+		}
+	}
+	else
+#endif
 #ifdef HAVE_VULKAN
 	if (vid_preferbackend == BACKEND_VULKAN)
 	{

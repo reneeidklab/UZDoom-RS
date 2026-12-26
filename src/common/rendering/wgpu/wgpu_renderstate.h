@@ -1,0 +1,59 @@
+/*
+** wgpu_renderstate.h
+**
+** FRenderState do backend wgpu. Os setters não virtuais (cor, material, estilo,
+** buffers) são herdados e guardados pela engine. Aqui ficam os métodos que
+** traduzem o estado em comandos do Rust.
+**
+**---------------------------------------------------------------------------
+**
+** SPDX-License-Identifier: GPL-3.0-or-later
+**
+*/
+
+#pragma once
+
+#include <cstdint>
+
+#include "hw_renderstate.h"
+#include "uzdoom_renderer_wgpu.h"
+
+class WgpuRenderState final : public FRenderState
+{
+public:
+	explicit WgpuRenderState(WgpuFfiContext* ctx);
+
+	// Recebe a projeção (mat4x4, 64 bytes, coluna) de um bloco de viewpoint.
+	void SetProjection(const uint8_t* bytes);
+
+	// Draw commands
+	void ClearScreen() override;
+	void Draw(int dt, int index, int count, bool apply = true) override;
+	void DrawIndexed(int dt, int index, int count, bool apply = true) override;
+
+	// Estado imediato. Sem efeito nesta etapa (2D só usa triângulos sem profundidade).
+	bool SetDepthClamp(bool on) override;
+	void SetDepthMask(bool on) override;
+	void SetDepthFunc(int func) override;
+	void SetDepthRange(float min, float max) override;
+	void SetColorMask(bool r, bool g, bool b, bool a) override;
+	void SetStencil(int offs, int op, int flags = -1) override;
+	void SetCulling(int mode) override;
+	void EnableClipDistance(int num, bool state) override;
+	void Clear(int targets) override;
+	void EnableStencil(bool on) override;
+	void SetScissor(int x, int y, int w, int h) override;
+	void SetViewport(int x, int y, int w, int h) override;
+	void EnableDepthTest(bool on) override;
+	void EnableMultisampling(bool on) override;
+	void EnableLineSmooth(bool on) override;
+	void EnableDrawBuffers(int count, bool apply = false) override;
+
+private:
+	uint32_t CurrentTextureId();
+
+	WgpuFfiContext* mCtx;
+	float mProjection[16];
+	int mScissor[4];
+	bool mScissorEnabled = false;
+};

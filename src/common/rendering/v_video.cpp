@@ -108,6 +108,11 @@ CUSTOM_CVAR(Int, vid_preferbackend, BACKEND_DEFAULT, CVAR_ARCHIVE | CVAR_GLOBALC
 		Printf("Selecting Vulkan backend...\n");
 		break;
 #endif
+#ifdef HAVE_WGPU
+	case BACKEND_WGPU:
+		Printf("Selecting wgpu backend...\n");
+		break;
+#endif
 	case BACKEND_OPENGL:
 		Printf("Selecting OpenGL backend...\n");
 		break;

@@ -381,6 +381,13 @@ endif()
 option (HAVE_VULKAN "Enable Vulkan support" ON)
 option (HAVE_GLES2 "Enable GLES2 support" OFF)
 
+# wgpu renderer backend (Rust). Windows only for now; requires the Rust core build.
+option (UZDOOM_ENABLE_WGPU "Enable the wgpu renderer backend (Windows only)" ON)
+if (WIN32 AND UZDOOM_ENABLE_WGPU AND UZDOOM_BUILD_RUST_CORE)
+    set (HAVE_WGPU ON)
+    add_compile_definitions(HAVE_WGPU)
+endif()
+
 if( COMPILER_ID STREQUAL "MSVC" )
 	# Eliminate unreferenced functions and data
 	# Perform identical COMDAT folding
@@ -700,6 +707,30 @@ if(UZDOOM_BUILD_RUST_CORE)
     add_dependencies(zdoom
         uzdoom-rs-core
     )
+
+    if(HAVE_WGPU)
+        set(RUST_WGPU_LIBRARY
+            "${CMAKE_SOURCE_DIR}/rust/target/release/uzdoom_renderer_wgpu.lib"
+        )
+
+        add_library(uzdoom-renderer-wgpu-lib STATIC IMPORTED GLOBAL)
+
+        set_target_properties(uzdoom-renderer-wgpu-lib PROPERTIES
+            IMPORTED_LOCATION "${RUST_WGPU_LIBRARY}"
+        )
+
+        target_link_libraries(zdoom
+            uzdoom-renderer-wgpu-lib
+        )
+
+        # Dependências de sistema exigidas pelo winit (IME e tema de janela).
+        if(WIN32)
+            target_link_libraries(zdoom
+                imm32
+                uxtheme
+            )
+        endif()
+    endif()
 
     add_executable(uzdoom-rs-smoke-test EXCLUDE_FROM_ALL
         rust/tests/ffi_smoke.cpp

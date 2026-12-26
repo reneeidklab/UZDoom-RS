@@ -1,0 +1,114 @@
+#ifndef UZDOOM_RENDERER_WGPU_H
+#define UZDOOM_RENDERER_WGPU_H
+
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+
+/**
+ * Contexto opaco criado por `uzrs_wgpu_create`.
+ */
+typedef struct WgpuFfiContext WgpuFfiContext;
+
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
+
+/**
+ * Copia a última mensagem de erro para `buffer` (terminada em NUL).
+ * Retorna o número de bytes escritos, sem contar o NUL.
+ */
+uint32_t uzrs_wgpu_last_error(char *buffer, uint32_t capacity);
+
+/**
+ * Cria o contexto wgpu para uma janela Win32.
+ *
+ * Retorna NULL em caso de falha; a causa pode ser lida com `uzrs_wgpu_last_error`.
+ */
+struct WgpuFfiContext *uzrs_wgpu_create(void *hwnd,
+                                        void *hinstance,
+                                        uint32_t width,
+                                        uint32_t height);
+
+/**
+ * Redimensiona a superfície. Ignora dimensões zero (janela minimizada).
+ */
+void uzrs_wgpu_resize(struct WgpuFfiContext *ctx, uint32_t width, uint32_t height);
+
+/**
+ * Executa os comandos 2D pendentes, limpa o frame com a cor dada
+ * (componentes em 0.0..1.0) e apresenta.
+ */
+void uzrs_wgpu_end_frame(struct WgpuFfiContext *ctx, double r, double g, double b, double a);
+
+/**
+ * Quantidade de comandos 2D aguardando o próximo `uzrs_wgpu_end_frame`.
+ */
+uint32_t uzrs_wgpu_pending_commands(struct WgpuFfiContext *ctx);
+
+/**
+ * Grava em `out[0..3]`: comandos pendentes, texturas e buffers vivos.
+ */
+void uzrs_wgpu_debug_stats(struct WgpuFfiContext *ctx, uint32_t *out);
+
+/**
+ * Libera o contexto. Aceita NULL.
+ */
+void uzrs_wgpu_destroy(struct WgpuFfiContext *ctx);
+
+/**
+ * Cria um buffer. kind: 0 = vértice, 1 = índice, 2 = dados. Retorna 0 em erro.
+ */
+uint32_t uzrs_buffer_create(struct WgpuFfiContext *ctx, uint32_t kind, uint64_t size);
+
+/**
+ * Envia bytes para um buffer, a partir de `offset`.
+ */
+void uzrs_buffer_write(struct WgpuFfiContext *ctx,
+                       uint32_t id,
+                       uint64_t offset,
+                       const uint8_t *data,
+                       uint64_t len);
+
+/**
+ * Recria um buffer em outro tamanho. O conteúdo anterior é perdido.
+ */
+void uzrs_buffer_resize(struct WgpuFfiContext *ctx, uint32_t id, uint64_t size);
+
+void uzrs_buffer_destroy(struct WgpuFfiContext *ctx, uint32_t id);
+
+/**
+ * Cria uma textura RGBA8 (`width * height * 4` bytes). Retorna 0 em erro.
+ */
+uint32_t uzrs_texture_create(struct WgpuFfiContext *ctx,
+                             uint32_t width,
+                             uint32_t height,
+                             const uint8_t *rgba);
+
+void uzrs_texture_destroy(struct WgpuFfiContext *ctx, uint32_t id);
+
+/**
+ * Registra um desenho indexado de triângulos para o próximo `uzrs_wgpu_end_frame`.
+ *
+ * - `texture` 0 usa a textura branca.
+ * - `scissor` aponta para 4 inteiros (x, y, w, h, origem inferior esquerda) ou NULL.
+ * - `blend` 0 = alpha, 1 = aditivo.
+ * - `projection` aponta para 16 floats (matriz 4x4 em ordem de coluna).
+ */
+void uzrs_draw2d_indexed(struct WgpuFfiContext *ctx,
+                         uint32_t vertex_buffer,
+                         uint32_t index_buffer,
+                         uint32_t texture,
+                         uint32_t index_offset,
+                         uint32_t index_count,
+                         int32_t base_vertex,
+                         const int32_t *scissor,
+                         uint32_t blend,
+                         const float *projection);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
+
+#endif  /* UZDOOM_RENDERER_WGPU_H */

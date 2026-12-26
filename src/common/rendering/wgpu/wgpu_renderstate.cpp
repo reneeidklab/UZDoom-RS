@@ -1,0 +1,179 @@
+/*
+** wgpu_renderstate.cpp
+**
+** FRenderState do backend wgpu. Ver wgpu_renderstate.h.
+**
+**---------------------------------------------------------------------------
+**
+** SPDX-License-Identifier: GPL-3.0-or-later
+**
+*/
+
+#include <cstring>
+
+#include "wgpu_renderstate.h"
+#include "wgpu_buffers.h"
+#include "wgpu_texture.h"
+#include "hw_material.h"
+#include "printf.h"
+
+// Diagnóstico temporário: primeiros desenhos e desenhos descartados.
+static int wgpuDiagDraws = 0;
+static const int WGPU_DIAG_DRAW_LIMIT = 200;
+
+WgpuRenderState::WgpuRenderState(WgpuFfiContext* ctx)
+	: mCtx(ctx)
+{
+	memset(mProjection, 0, sizeof(mProjection));
+	memset(mScissor, 0, sizeof(mScissor));
+}
+
+void WgpuRenderState::SetProjection(const uint8_t* bytes)
+{
+	memcpy(mProjection, bytes, sizeof(mProjection));
+}
+
+static uint32_t GpuIdOf(IBuffer* buffer)
+{
+	WgpuGpuBufferBase* gpu = dynamic_cast<WgpuGpuBufferBase*>(buffer);
+	return gpu ? gpu->GetGpuId() : 0;
+}
+
+uint32_t WgpuRenderState::CurrentTextureId()
+{
+	// mTextureEnabled e mMaterial são membros protegidos de FRenderState.
+	if (!mTextureEnabled || !mMaterial.mMaterial)
+		return 0;
+
+	MaterialLayerInfo* layerInfo = nullptr;
+	IHardwareTexture* layer = mMaterial.mMaterial->GetLayer(0, mMaterial.mTranslation, &layerInfo);
+	WgpuHardwareTexture* texture = dynamic_cast<WgpuHardwareTexture*>(layer);
+	if (!texture)
+		return 0;
+
+	// A engine só cria o objeto de textura; os pixels são enviados aqui, na primeira vez.
+	if (texture->GetGpuId() == 0 && layerInfo && layerInfo->layerTexture)
+		texture->EnsureUploaded(layerInfo->layerTexture, mMaterial.mTranslation, layerInfo->scaleFlags);
+
+	return texture->GetGpuId();
+}
+
+void WgpuRenderState::ClearScreen()
+{
+	// O limpar do frame acontece em uzrs_wgpu_end_frame.
+}
+
+void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
+{
+	// Linhas e pontos precisam de pipelines de topologia próprios (etapa futura).
+	// Os desenhos não indexados ainda não são usados pelo caminho 2D.
+}
+
+void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
+{
+	if (dt != DT_Triangles || !mCtx)
+		return;
+
+	const uint32_t vertices = GpuIdOf(mVertexBuffer);
+	const uint32_t indices = GpuIdOf(mIndexBuffer);
+	const uint32_t texture = CurrentTextureId();
+
+	if (wgpuDiagDraws < WGPU_DIAG_DRAW_LIMIT)
+	{
+		Printf("wgpu diag: draw vb=%u ib=%u tex=%u index=%d count=%d base=%d scissor=%d proj[0]=%.4f proj[5]=%.4f proj[12]=%.2f proj[13]=%.2f\n",
+			vertices, indices, texture, index, count, (int)mVertexOffsets[0], (int)mScissorEnabled,
+			mProjection[0], mProjection[5], mProjection[12], mProjection[13]);
+		wgpuDiagDraws++;
+	}
+
+	if (!vertices || !indices)
+		return;
+
+	const int32_t* scissor = mScissorEnabled ? mScissor : nullptr;
+
+	uzrs_draw2d_indexed(mCtx,
+		vertices,
+		indices,
+		texture,
+		(uint32_t)index,
+		(uint32_t)count,
+		(int32_t)mVertexOffsets[0],
+		scissor,
+		0u, // alpha; o aditivo entra quando o mRenderStyle for traduzido
+		mProjection);
+}
+
+bool WgpuRenderState::SetDepthClamp(bool on)
+{
+	return false;
+}
+
+void WgpuRenderState::SetDepthMask(bool on)
+{
+}
+
+void WgpuRenderState::SetDepthFunc(int func)
+{
+}
+
+void WgpuRenderState::SetDepthRange(float min, float max)
+{
+}
+
+void WgpuRenderState::SetColorMask(bool r, bool g, bool b, bool a)
+{
+}
+
+void WgpuRenderState::SetStencil(int offs, int op, int flags)
+{
+}
+
+void WgpuRenderState::SetCulling(int mode)
+{
+}
+
+void WgpuRenderState::EnableClipDistance(int num, bool state)
+{
+}
+
+void WgpuRenderState::Clear(int targets)
+{
+}
+
+void WgpuRenderState::EnableStencil(bool on)
+{
+}
+
+void WgpuRenderState::SetScissor(int x, int y, int w, int h)
+{
+	// O 2D passa (-1, -1, -1, -1) para desligar o scissor.
+	mScissorEnabled = (w >= 0 && h >= 0);
+	if (mScissorEnabled)
+	{
+		mScissor[0] = x;
+		mScissor[1] = y;
+		mScissor[2] = w;
+		mScissor[3] = h;
+	}
+}
+
+void WgpuRenderState::SetViewport(int x, int y, int w, int h)
+{
+	// A projeção 2D já cobre o viewport; o 3D terá o seu.
+}
+
+void WgpuRenderState::EnableDepthTest(bool on)
+{
+}
+
+void WgpuRenderState::EnableMultisampling(bool on)
+{
+}
+
+void WgpuRenderState::EnableLineSmooth(bool on)
+{
+}
+
+void WgpuRenderState::EnableDrawBuffers(int count, bool apply)
+{
+}

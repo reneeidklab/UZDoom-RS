@@ -371,6 +371,15 @@ if (HAVE_VULKAN)
 	list (APPEND PLAT_WIN32_SOURCES common/platform/win32/win32vulkanvideo.cpp )
 endif()
 
+if (HAVE_WGPU)
+	list (APPEND PLAT_WIN32_SOURCES
+		common/platform/win32/win32wgpuvideo.cpp
+		common/rendering/wgpu/wgpu_framebuffer.cpp
+		common/rendering/wgpu/wgpu_buffers.cpp
+		common/rendering/wgpu/wgpu_texture.cpp
+		common/rendering/wgpu/wgpu_renderstate.cpp )
+endif()
+
 # todo: implement an actual crash catcher for ARM
 # for now this is purely experimental
 if (NOT ${TARGET_ARCHITECTURE} MATCHES "arm" )

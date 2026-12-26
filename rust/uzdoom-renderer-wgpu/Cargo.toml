@@ -3,6 +3,11 @@ name = "uzdoom-renderer-wgpu"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+# rlib: testes e binários do próprio renderer.
+# staticlib: linkado pelo executável da UZDoom (C++).
+crate-type = ["rlib", "staticlib"]
+
 [dependencies]
 uzdoom-renderer = { path = "../uzdoom-renderer" }
 
@@ -13,3 +18,6 @@ winit = "0.30"
 glam.workspace = true
 
 image = { version = "0.25", default-features = false, features = ["png"] }
+
+[build-dependencies]
+cbindgen = "0.29.4"
