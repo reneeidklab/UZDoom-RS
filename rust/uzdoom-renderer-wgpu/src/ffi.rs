@@ -15,7 +15,7 @@ use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDis
 
 use crate::adapter::request_adapter_for_surface;
 use crate::device::request_device;
-use crate::draw2d::{BlendMode, BufferKind, DrawCommand, Renderer2D};
+use crate::draw2d::{BlendMode, BufferKind, DrawCommand, RenderState3D, Renderer2D};
 use crate::model_loader::{load_model, Md3Animator};
 use crate::vertex::Vertex;
 use crate::instance::create_instance;
@@ -71,7 +71,13 @@ impl WgpuFfiContext {
         // `uzrs_wgpu_last_error`.
         let uncaptured: std::sync::Arc<dyn wgpu::UncapturedErrorHandler> =
             std::sync::Arc::new(|error: wgpu::Error| {
-                set_last_error(format!("erro de validação wgpu: {error}"));
+                // Um erro repetido a cada frame não pode lotar o console (isso travava o jogo).
+                // Mostra os primeiros 20 e depois um a cada 1000.
+                static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if n < 20 || n % 1000 == 0 {
+                    set_last_error(format!("erro wgpu #{}: {error}", n + 1));
+                }
             });
         device.on_uncaptured_error(uncaptured);
 
@@ -460,18 +466,40 @@ pub extern "C" fn uzrs_draw3d(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
     });
 }
 
-/// Define o estado 3D dos próximos desenhos: teste de profundidade, escrita,
-/// função de comparação (EDepthFunc: 0 Less, 1 LEqual, 2 Always) e limiar de alpha.
+/// Estado 3D de um desenho, enviado pelo C++ (struct C `WgpuRenderStateC`).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WgpuRenderStateC {
+    pub depth_test: bool,
+    pub depth_write: bool,
+    pub depth_func: u32,
+    pub alpha_threshold: f32,
+    pub model: [f32; 16],
+    pub light_level: f32,
+    pub glob_vis: f32,
+    pub pal_light: u32,
+    pub vertex_color: [f32; 4],
+}
+
+/// Define o estado 3D dos próximos desenhos (profundidade, alpha, modelo, luz e cor).
 #[unsafe(no_mangle)]
-pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, depth_test: bool, depth_write: bool, depth_func: u32, alpha_threshold: f32, model: *const f32) {
+pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, state: *const WgpuRenderStateC) {
+    if state.is_null() {
+        return;
+    }
     guard(|| {
-        if let Some(c) = unsafe { ctx.as_mut() } {
-            // NULL = sem matriz de modelo (mundo, sprites): usa identidade.
-            let mut m = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
-            if !model.is_null() {
-                unsafe { std::ptr::copy_nonoverlapping(model, m.as_mut_ptr(), 16) };
-            }
-            c.renderer.set_render_state(depth_test, depth_write, depth_func, alpha_threshold, m);
+        if let (Some(c), Some(s)) = (unsafe { ctx.as_mut() }, unsafe { state.as_ref() }) {
+            c.renderer.set_render_state(RenderState3D {
+                depth_test: s.depth_test,
+                depth_write: s.depth_write,
+                depth_func: s.depth_func,
+                alpha_threshold: s.alpha_threshold,
+                model: s.model,
+                light_level: s.light_level,
+                glob_vis: s.glob_vis,
+                pal_light: s.pal_light,
+                vertex_color: s.vertex_color,
+            });
         }
     });
 }

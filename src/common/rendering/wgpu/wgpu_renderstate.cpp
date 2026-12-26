@@ -40,6 +40,15 @@ void WgpuRenderState::SetProjection(const uint8_t* bytes)
 	memcpy(mProjection, bytes, sizeof(mProjection));
 }
 
+void WgpuRenderState::SetViewpointLighting(const uint8_t* bytes, size_t length)
+{
+	// HWViewpointUniforms: mGlobVis em 224 e mPalLightLevels em 228.
+	if (!bytes || length < 232)
+		return;
+	memcpy(&mGlobVis, bytes + 224, sizeof(float));
+	memcpy(&mPalLightLevels, bytes + 228, sizeof(int));
+}
+
 static uint32_t GpuIdOf(IBuffer* buffer)
 {
 	WgpuGpuBufferBase* gpu = dynamic_cast<WgpuGpuBufferBase*>(buffer);
@@ -74,9 +83,34 @@ void WgpuRenderState::SyncRenderState()
 {
 	if (!mCtx)
 		return;
-	// A matriz só vale para modelos; mundo e sprites usam identidade (NULL).
-	uzrs_set_render_state(mCtx, mDepthTest, mDepthWrite, (uint32_t)mDepthFunc, mAlphaThreshold,
-		mModelMatrixEnabled ? mModelMatrix.get() : nullptr);
+
+	WgpuRenderStateC s{};
+	s.depth_test = mDepthTest;
+	s.depth_write = mDepthWrite;
+	s.depth_func = (uint32_t)mDepthFunc;
+	s.alpha_threshold = mAlphaThreshold;
+
+	// Matriz de modelo só vale para modelos; mundo e sprites usam identidade.
+	if (mModelMatrixEnabled)
+	{
+		memcpy(s.model, mModelMatrix.get(), sizeof(s.model));
+	}
+	else
+	{
+		memset(s.model, 0, sizeof(s.model));
+		s.model[0] = s.model[5] = s.model[10] = s.model[15] = 1.0f;
+	}
+
+	// Nível de luz do setor (SetSoftLightLevel); -1 = sem luz de setor.
+	s.light_level = mLightParms[3];
+	s.glob_vis = mGlobVis;
+	s.pal_light = (uint32_t)mPalLightLevels;
+	s.vertex_color[0] = mStreamData.uVertexColor.X;
+	s.vertex_color[1] = mStreamData.uVertexColor.Y;
+	s.vertex_color[2] = mStreamData.uVertexColor.Z;
+	s.vertex_color[3] = mStreamData.uVertexColor.W;
+
+	uzrs_set_render_state(mCtx, &s);
 }
 
 void WgpuRenderState::Draw(int dt, int index, int count, bool apply)

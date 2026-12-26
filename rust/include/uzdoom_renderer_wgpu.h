@@ -11,6 +11,21 @@
  */
 typedef struct WgpuFfiContext WgpuFfiContext;
 
+/**
+ * Estado 3D de um desenho, enviado pelo C++ (struct C `WgpuRenderStateC`).
+ */
+typedef struct WgpuRenderStateC {
+  bool depth_test;
+  bool depth_write;
+  uint32_t depth_func;
+  float alpha_threshold;
+  float model[16];
+  float light_level;
+  float glob_vis;
+  uint32_t pal_light;
+  float vertex_color[4];
+} WgpuRenderStateC;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -137,15 +152,9 @@ void uzrs_draw3d(struct WgpuFfiContext *ctx,
                  const float *projection);
 
 /**
- * Define o estado 3D dos próximos desenhos: teste de profundidade, escrita,
- * função de comparação (EDepthFunc: 0 Less, 1 LEqual, 2 Always) e limiar de alpha.
+ * Define o estado 3D dos próximos desenhos (profundidade, alpha, modelo, luz e cor).
  */
-void uzrs_set_render_state(struct WgpuFfiContext *ctx,
-                           bool depth_test,
-                           bool depth_write,
-                           uint32_t depth_func,
-                           float alpha_threshold,
-                           const float *model);
+void uzrs_set_render_state(struct WgpuFfiContext *ctx, const struct WgpuRenderStateC *state);
 
 /**
  * Loads an MD3 animation and allocates its GPU vertex/index buffers.

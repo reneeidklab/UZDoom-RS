@@ -20,4 +20,6 @@ void WgpuDataBuffer::BindRange(FRenderState* state, size_t start, size_t length)
 
 	const uint8_t* block = static_cast<const uint8_t*>(Memory()) + start;
 	renderState->SetProjection(block);
+	// O mesmo bloco traz uGlobVis e uPalLightLevels (usados pela luz de setor).
+	renderState->SetViewpointLighting(block, length);
 }

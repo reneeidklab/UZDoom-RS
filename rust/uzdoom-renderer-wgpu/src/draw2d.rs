@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use wgpu::util::DeviceExt;
 
 /// Bytes do uniform por comando: matriz de projeção + view (128) e limiar de alpha (16).
-const PROJECTION_BYTES: u64 = 208;
+const PROJECTION_BYTES: u64 = 256;
 /// Offset da matriz de modelo dentro do uniform (depois do limiar, alinhado a 16).
 const MODEL_OFFSET: usize = 144;
 /// Bytes ocupados pelas duas matrizes 4x4 no início do uniform.
@@ -125,6 +125,14 @@ pub struct RenderState3D {
     pub alpha_threshold: f32,
     /// Matriz de modelo (16 floats, coluna). Identidade para mundo e sprites.
     pub model: [f32; 16],
+    /// Nível de luz do setor (0..1, como uLightLevel). Negativo = sem luz de setor.
+    pub light_level: f32,
+    /// uGlobVis do viewpoint (visibilidade global do mapa).
+    pub glob_vis: f32,
+    /// uPalLightLevels do viewpoint (modo de luz e quantização).
+    pub pal_light: u32,
+    /// Cor do vértice (uVertexColor da engine).
+    pub vertex_color: [f32; 4],
 }
 
 impl Default for RenderState3D {
@@ -135,6 +143,10 @@ impl Default for RenderState3D {
             depth_func: 0,
             alpha_threshold: 0.5,
             model: [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            light_level: -1.0,
+            glob_vis: 1.0,
+            pal_light: 0,
+            vertex_color: [1.0, 1.0, 1.0, 1.0],
         }
     }
 }
@@ -380,8 +392,11 @@ impl Renderer2D {
             eprintln!("UZDoom-RS wgpu: buffer de {size} bytes excede o limite de {} bytes", device.limits().max_buffer_size);
             return 0;
         }
+        let Some(buffer) = checked(device, || make_buffer(device, kind, size)) else {
+            eprintln!("UZDoom-RS wgpu: falha ao criar buffer de {size} bytes (memória insuficiente?)");
+            return 0;
+        };
         let id = self.alloc_id();
-        let buffer = make_buffer(device, kind, size);
         self.buffers.insert(id, GpuBuffer { buffer, size, kind });
         id
     }
@@ -417,16 +432,13 @@ impl Renderer2D {
         height: u32,
         rgba: &[u8],
     ) -> u32 {
+        let Some(texture) = checked(device, || {
+            make_texture(device, queue, &self.texture_layout, &self.sampler, width, height, rgba)
+        }) else {
+            eprintln!("UZDoom-RS wgpu: falha ao criar textura {width}x{height} (memória insuficiente?)");
+            return 0;
+        };
         let id = self.alloc_id();
-        let texture = make_texture(
-            device,
-            queue,
-            &self.texture_layout,
-            &self.sampler,
-            width,
-            height,
-            rgba,
-        );
         self.textures.insert(id, texture);
         id
     }
@@ -440,21 +452,11 @@ impl Renderer2D {
     }
 
     /// Atualiza o estado 3D usado pelos próximos comandos.
-    pub fn set_render_state(
-        &mut self,
-        depth_test: bool,
-        depth_write: bool,
-        depth_func: u32,
-        alpha_threshold: f32,
-        model: [f32; 16],
-    ) {
+    pub fn set_render_state(&mut self, state: RenderState3D) {
         self.state = RenderState3D {
-            depth_test,
-            depth_write,
-            depth_func,
-            model,
             // Limiar inválido (NaN ou fora de 0..1) descartaria todo o 3D: usa o padrão.
-            alpha_threshold: if alpha_threshold.is_finite() { alpha_threshold.clamp(0.0, 1.0) } else { 0.5 },
+            alpha_threshold: if state.alpha_threshold.is_finite() { state.alpha_threshold.clamp(0.0, 1.0) } else { 0.5 },
+            ..state
         };
     }
 
@@ -551,6 +553,18 @@ impl Renderer2D {
                 let model_at = base + MODEL_OFFSET;
                 for (i, value) in states[slot].model.iter().enumerate() {
                     let at = model_at + i * 4;
+                    bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+                }
+                // Luz: x = nível do setor, y = globVis (vec4 em 208). Modo de luz (u32) em 224.
+                // Cor do vértice em 240.
+                let st = &states[slot];
+                let light_at = base + 208;
+                bytes[light_at..light_at + 4].copy_from_slice(&st.light_level.to_ne_bytes());
+                bytes[light_at + 4..light_at + 8].copy_from_slice(&st.glob_vis.to_ne_bytes());
+                let pal_at = base + 224;
+                bytes[pal_at..pal_at + 4].copy_from_slice(&st.pal_light.to_ne_bytes());
+                for (i, value) in st.vertex_color.iter().enumerate() {
+                    let at = base + 240 + i * 4;
                     bytes[at..at + 4].copy_from_slice(&value.to_ne_bytes());
                 }
             }
@@ -880,6 +894,22 @@ fn make_world_strip_pipeline(
         depth_stencil: Some(depth_stencil_for(writes, func)),
         multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     })
+}
+
+/// Cria um recurso dentro de error scopes. Se a criação gerar erro de validação ou falta de
+/// memória, devolve None: o recurso não é registrado, então não falha em todo frame.
+fn checked<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Option<T> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let out_of_memory_scope = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let value = create();
+    // Escopos aninhados: fecha o de memória (empilhado por último) antes do de validação.
+    let out_of_memory = pollster::block_on(out_of_memory_scope.pop());
+    let validation = pollster::block_on(validation.pop());
+    if out_of_memory.is_some() || validation.is_some() {
+        None
+    } else {
+        Some(value)
+    }
 }
 
 fn make_buffer(device: &wgpu::Device, kind: BufferKind, size: u64) -> wgpu::Buffer {
