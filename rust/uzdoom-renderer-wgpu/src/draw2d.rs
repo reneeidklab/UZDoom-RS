@@ -17,6 +17,7 @@ const WHITE_TEXTURE_ID: u32 = 0;
 /// sizeof(F2DDrawer::TwoDVertex): x, y, z (12) + u, v (8) + PalEntry (4).
 #[allow(dead_code)]
 const VERTEX_STRIDE: u64 = 24;
+const VERTEX3D_STRIDE: u64 = 32; // FFlatVertex
 
 const VERTEX_ATTRIBUTES: [wgpu::VertexAttribute; 3] = [
     wgpu::VertexAttribute {
@@ -120,6 +121,9 @@ pub struct DrawCommand {
     pub scissor: Option<[i32; 4]>,
     pub blend: BlendMode,
     pub projection: [f32; 16],
+    pub is_3d: bool,
+    pub indexed: bool,
+    pub strip: bool,
 }
 
 struct GpuBuffer {
@@ -136,6 +140,8 @@ struct GpuTexture {
 pub struct Renderer2D {
     alpha_pipeline: wgpu::RenderPipeline,
     additive_pipeline: wgpu::RenderPipeline,
+    world_pipeline: wgpu::RenderPipeline,
+    world_strip_pipeline: wgpu::RenderPipeline,
     uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
@@ -198,6 +204,9 @@ impl Renderer2D {
             label: Some("UZDoom-RS 2D Sampler"),
             mag_filter: wgpu::FilterMode::Nearest,
             min_filter: wgpu::FilterMode::Nearest,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
             ..Default::default()
         });
 
@@ -228,6 +237,12 @@ impl Renderer2D {
             ADDITIVE_BLEND,
             "UZDoom-RS 2D Additive Pipeline",
         );
+        let world_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("UZDoom-RS 3D Shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/draw3d.wgsl").into()),
+        });
+        let world_pipeline = make_world_pipeline(device, &world_shader, &pipeline_layout, format);
+        let world_strip_pipeline = make_world_strip_pipeline(device, &world_shader, &pipeline_layout, format);
 
         let uniform_capacity = UNIFORM_SLOT_BYTES * INITIAL_SLOTS;
         let uniform_buffer = make_uniform_buffer(device, uniform_capacity);
@@ -249,6 +264,8 @@ impl Renderer2D {
         Self {
             alpha_pipeline,
             additive_pipeline,
+            world_pipeline,
+            world_strip_pipeline,
             uniform_layout,
             texture_layout,
             sampler,
@@ -423,21 +440,24 @@ impl Renderer2D {
                 let Some(scissor) = scissor_rect(command.scissor, width, height) else {
                     continue;
                 };
-                let (Some(vertices), Some(indices)) = (
-                    find_buffer(command.vertex_buffer),
-                    find_buffer(command.index_buffer),
-                ) else {
+                let Some(vertices) = find_buffer(command.vertex_buffer) else { continue; };
+                let indices = if command.indexed { find_buffer(command.index_buffer) } else { None };
+                if command.indexed && indices.is_none() {
                     continue;
-                };
+                }
                 let texture = find_texture(command.texture)
                     .or_else(|| find_texture(WHITE_TEXTURE_ID));
                 let Some(texture) = texture else {
                     continue;
                 };
 
-                pass.set_pipeline(match command.blend {
-                    BlendMode::Alpha => &self.alpha_pipeline,
-                    BlendMode::Additive => &self.additive_pipeline,
+                pass.set_pipeline(if command.is_3d {
+                    if command.indexed { &self.world_pipeline } else if command.strip { &self.world_strip_pipeline } else { &self.world_pipeline }
+                } else {
+                    match command.blend {
+                        BlendMode::Alpha => &self.alpha_pipeline,
+                        BlendMode::Additive => &self.additive_pipeline,
+                    }
                 });
                 pass.set_bind_group(
                     0,
@@ -446,13 +466,19 @@ impl Renderer2D {
                 );
                 pass.set_bind_group(1, &texture.bind_group, &[]);
                 pass.set_vertex_buffer(0, vertices.buffer.slice(..));
-                pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                if let Some(indices) = indices {
+                    pass.set_index_buffer(indices.buffer.slice(..), wgpu::IndexFormat::Uint32);
+                }
                 pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
-                pass.draw_indexed(
-                    command.index_offset..command.index_offset + command.index_count,
-                    command.base_vertex,
-                    0..1,
-                );
+                if command.indexed {
+                    pass.draw_indexed(
+                        command.index_offset..command.index_offset + command.index_count,
+                        command.base_vertex,
+                        0..1,
+                    );
+                } else {
+                    pass.draw(command.index_offset..command.index_offset + command.index_count, 0..1);
+                }
             }
         }
 
@@ -524,6 +550,50 @@ fn make_pipeline(
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
+    })
+}
+
+fn make_world_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("UZDoom-RS 3D Pipeline"), layout: Some(layout),
+        vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: VERTEX3D_STRIDE,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 12, shader_location: 1 }] })] },
+        fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(ALPHA_BLEND), write_mask: wgpu::ColorWrites::ALL })] }),
+        primitive: wgpu::PrimitiveState::default(), depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
+    })
+}
+
+fn make_world_strip_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("UZDoom-RS 3D Strip Pipeline"), layout: Some(layout),
+        vertex: wgpu::VertexState { module: shader, entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout { array_stride: VERTEX3D_STRIDE,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+                    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 12, shader_location: 1 }] })] },
+        fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(ALPHA_BLEND), write_mask: wgpu::ColorWrites::ALL })] }),
+        primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, cull_mode: None, ..Default::default() },
+        depth_stencil: None, multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     })
 }
 

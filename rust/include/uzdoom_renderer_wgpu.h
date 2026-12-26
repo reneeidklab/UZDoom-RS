@@ -107,6 +107,26 @@ void uzrs_draw2d_indexed(struct WgpuFfiContext *ctx,
                          uint32_t blend,
                          const float *projection);
 
+/**
+ * Registra um desenho do mundo usando FFlatVertex (stride de 32 bytes).
+ */
+void uzrs_draw3d_indexed(struct WgpuFfiContext *ctx,
+                         uint32_t vertex_buffer,
+                         uint32_t index_buffer,
+                         uint32_t texture,
+                         uint32_t index_offset,
+                         uint32_t index_count,
+                         int32_t base_vertex,
+                         const float *projection);
+
+void uzrs_draw3d(struct WgpuFfiContext *ctx,
+                 uint32_t vertex_buffer,
+                 uint32_t texture,
+                 uint32_t vertex_offset,
+                 uint32_t vertex_count,
+                 bool strip,
+                 const float *projection);
+
 #ifdef __cplusplus
 }  // extern "C"
 #endif  // __cplusplus

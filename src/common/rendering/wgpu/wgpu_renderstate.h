@@ -22,6 +22,7 @@ class WgpuRenderState final : public FRenderState
 {
 public:
 	explicit WgpuRenderState(WgpuFfiContext* ctx);
+	void SetWorldRenderingReady(bool ready) { mWorldRenderingReady = ready; }
 
 	// Recebe a projeção (mat4x4, 64 bytes, coluna) de um bloco de viewpoint.
 	void SetProjection(const uint8_t* bytes);
@@ -56,4 +57,9 @@ private:
 	float mProjection[16];
 	int mScissor[4];
 	bool mScissorEnabled = false;
+	// Mantido para diagnóstico: o backend ainda não possui um pipeline 3D
+	// nativo para cada formato de vértice da engine. Descartar explicitamente
+	// esses draws evita enviar um layout 40-byte para o pipeline 2D.
+	uint32_t mSkipped3D = 0;
+	bool mWorldRenderingReady = false;
 };

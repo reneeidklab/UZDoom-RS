@@ -20,6 +20,9 @@
 #include "v_draw.h"
 #include "v_2ddrawer.h"
 #include "flatvertices.h"
+#include "hw_skydome.h"
+#include "hw_lightbuffer.h"
+#include "hw_bonebuffer.h"
 #include "hw_viewpointbuffer.h"
 #include "printf.h"
 
@@ -55,27 +58,53 @@ WgpuRenderDevice::~WgpuRenderDevice()
 	mViewpoints = nullptr;
 	delete mVertexData;
 	mVertexData = nullptr;
+	delete mSkyData;
+	mSkyData = nullptr;
+	delete mLights;
+	mLights = nullptr;
+	delete mBones;
+	mBones = nullptr;
 	mContext = nullptr;
 }
 
 void WgpuRenderDevice::InitializeState()
 {
+	if (!mContext)
+		return;
 	// Calcula mOutputLetterbox, mScreenViewport e mGameScreenWidth/Height.
 	// Sem isso, ScaleCoordsFromWindow e ScreenToWindowX dividem por zero/lixo.
 	SetViewportRects(nullptr);
 
-	// Os buffers de vértice e de viewpoint são criados no backend atual.
-	// Luzes, ossos e céu ficam para a etapa 3D.
+	// Os buffers de vértice e de viewpoint são criados aqui. O caminho wgpu
+	// compartilha esses objetos entre o 2D e o futuro pipeline 3D.
+	// Use the same pipeline count as the common renderer.  A hard-coded
+	// single pipeline can leave the viewpoint buffer out of sync when the
+	// engine rotates its per-frame buffers while entering a new map.
+	const int pipelineCount = clamp(screen->mPipelineNbr, 1, HW_MAX_PIPELINE_BUFFERS);
 	if (!mVertexData)
-		mVertexData = new FFlatVertexBuffer(GetWidth(), GetHeight(), 1);
+		mVertexData = new FFlatVertexBuffer(GetWidth(), GetHeight(), pipelineCount);
+	// These buffers are also required by the common map/3D setup, even while
+	// WGPU is still rendering only the 2D path. Leaving them null makes the
+	// first MAPxx initialization dereference a null renderer resource.
+	if (!mSkyData)
+		mSkyData = new FSkyVertexBuffer;
+	if (!mLights)
+		mLights = new FLightBuffer(pipelineCount);
+	if (!mBones)
+		mBones = new BoneBuffer(pipelineCount);
 	if (!mViewpoints)
-		mViewpoints = new HWViewpointBuffer(1);
+		mViewpoints = new HWViewpointBuffer(pipelineCount);
+	// The WGPU world pipeline accepts FFlatVertex (position + UV) and is now
+	// initialized before the first map frame. Keep world submissions enabled;
+	// the render pass currently has no depth attachment, so ordering is still
+	// a follow-up, but the map and its sprites can be drawn and played.
+	mRenderState.SetWorldRenderingReady(true);
 }
 
 void WgpuRenderDevice::BeginFrame()
 {
 	SetViewportRects(nullptr);
-	if (mViewpoints)
+	if (mViewpoints != nullptr)
 		mViewpoints->Clear();
 }
 
@@ -96,7 +125,8 @@ void WgpuRenderDevice::Update()
 
 	// A engine só monta a lista 2D em twod e chama Update(). Quem desenha é o
 	// backend: o GL faz isso no Flush(). Então executamos o Draw2D aqui.
-	Draw2D();
+	if (twod)
+		Draw2D();
 
 	auto clamp01 = [](float v) { return v < 0.f ? 0.f : (v > 1.f ? 1.f : v); };
 
@@ -105,7 +135,7 @@ void WgpuRenderDevice::Update()
 		uint32_t stats[3] = { 0, 0, 0 };
 		uzrs_wgpu_debug_stats(mContext, stats);
 		Printf("wgpu diag: frame %d Update: pending=%u textures=%u buffers=%u client=%dx%d twod_cmds=%d\n",
-			wgpuDiagFrame, stats[0], stats[1], stats[2], w, h, twod->DrawCount());
+			wgpuDiagFrame, stats[0], stats[1], stats[2], w, h, twod ? twod->DrawCount() : 0);
 	}
 	wgpuDiagFrame++;
 
@@ -116,11 +146,14 @@ void WgpuRenderDevice::Update()
 		(double)clamp01(mSceneClearColor[3]));
 
 	// Os desenhos deste frame já foram enviados; sem limpar, se acumulariam.
-	twod->Clear();
+	if (twod)
+		twod->Clear();
 }
 
 void WgpuRenderDevice::Draw2D()
 {
+	if (!twod || !mContext)
+		return;
 	::Draw2D(twod, mRenderState);
 }
 

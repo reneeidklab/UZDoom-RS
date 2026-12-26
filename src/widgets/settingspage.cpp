@@ -82,14 +82,14 @@ SettingsPage::SettingsPage(LauncherWindow* launcher, const FStartupSelectionInfo
 	BackendLabel = new TextLabel(this);
 	VulkanCheckbox = new CheckboxLabel(this);
 	OpenGLCheckbox = new CheckboxLabel(this);
-	GLESCheckbox = new CheckboxLabel(this);
+	wgpuCheckbox = new CheckboxLabel(this);
 
 	OpenGLCheckbox->SetRadioStyle(true);
 	VulkanCheckbox->SetRadioStyle(true);
-	GLESCheckbox->SetRadioStyle(true);
-	OpenGLCheckbox->FuncChanged = [this](bool on) { if (on) { VulkanCheckbox->SetChecked(false); GLESCheckbox->SetChecked(false); }};
-	VulkanCheckbox->FuncChanged = [this](bool on) { if (on) { OpenGLCheckbox->SetChecked(false); GLESCheckbox->SetChecked(false); }};
-	GLESCheckbox->FuncChanged = [this](bool on) { if (on) { VulkanCheckbox->SetChecked(false); OpenGLCheckbox->SetChecked(false); }};
+	wgpuCheckbox->SetRadioStyle(true);
+	OpenGLCheckbox->FuncChanged = [this](bool on) { if (on) { VulkanCheckbox->SetChecked(false); wgpuCheckbox->SetChecked(false); } };
+	VulkanCheckbox->FuncChanged = [this](bool on) { if (on) { OpenGLCheckbox->SetChecked(false); wgpuCheckbox->SetChecked(false); } };
+	wgpuCheckbox->FuncChanged = [this](bool on) { if (on) { OpenGLCheckbox->SetChecked(false); VulkanCheckbox->SetChecked(false); } };
 	switch (info.DefaultBackend)
 	{
 	case 0:
@@ -99,7 +99,9 @@ SettingsPage::SettingsPage(LauncherWindow* launcher, const FStartupSelectionInfo
 		VulkanCheckbox->SetChecked(true);
 		break;
 	case 2:
-		GLESCheckbox->SetChecked(true);
+		break;
+	case 3:
+		wgpuCheckbox->SetChecked(true);
 		break;
 	}
 #endif
@@ -217,7 +219,7 @@ void SettingsPage::SetValues(FStartupSelectionInfo& info) const
 	int v = 1;
 	if (OpenGLCheckbox->GetChecked()) v = 0;
 	else if (VulkanCheckbox->GetChecked()) v = 1;
-	else if (GLESCheckbox->GetChecked()) v = 2;
+	else if (wgpuCheckbox->GetChecked()) v = 3;
 	info.DefaultBackend = v;
 #endif
 #ifdef HAS_UPDATER
@@ -288,7 +290,7 @@ void SettingsPage::UpdateLanguage()
 	BackendLabel->SetText(GStrings.GetString("PICKER_PREFERBACKEND"));
 	VulkanCheckbox->SetText(GStrings.GetString("OPTVAL_VULKAN"));
 	OpenGLCheckbox->SetText(GStrings.GetString("OPTVAL_OPENGL"));
-	GLESCheckbox->SetText(GStrings.GetString("OPTVAL_OPENGLES"));
+	wgpuCheckbox->SetText(GStrings.GetString("wgpu"));
 #endif
 #ifdef HAS_UPDATER
 	if(IsCurlLoaded())
@@ -375,8 +377,10 @@ void SettingsPage::OnGeometryChanged()
 	OpenGLCheckbox->SetFrameGeometry(x, y, 190.0, OpenGLCheckbox->GetPreferredHeight());
 	y += OpenGLCheckbox->GetPreferredHeight();
 
-	GLESCheckbox->SetFrameGeometry(x, y, 190.0, GLESCheckbox->GetPreferredHeight());
-	y += GLESCheckbox->GetPreferredHeight();
+	wgpuCheckbox->SetFrameGeometry(x, y, 190.0, wgpuCheckbox->GetPreferredHeight());
+	y += wgpuCheckbox->GetPreferredHeight();
+
+
 #endif
 	const double backendsBottom = y;
 

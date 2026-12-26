@@ -62,7 +62,7 @@ private:
 	TextLabel* BackendLabel = nullptr;
 	CheckboxLabel* VulkanCheckbox = nullptr;
 	CheckboxLabel* OpenGLCheckbox = nullptr;
-	CheckboxLabel* GLESCheckbox = nullptr;
+	CheckboxLabel* wgpuCheckbox = nullptr;
 #endif
 	ListView* LangList = nullptr;
 	Dropdown* LoadList = nullptr;

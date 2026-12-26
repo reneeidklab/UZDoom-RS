@@ -16,6 +16,8 @@
 #include "wgpu_texture.h"
 #include "hw_material.h"
 #include "printf.h"
+#include "v_2ddrawer.h"
+#include "flatvertices.h"
 
 // Diagnóstico temporário: primeiros desenhos e desenhos descartados.
 static int wgpuDiagDraws = 0;
@@ -30,6 +32,8 @@ WgpuRenderState::WgpuRenderState(WgpuFfiContext* ctx)
 
 void WgpuRenderState::SetProjection(const uint8_t* bytes)
 {
+	if (!bytes)
+		return;
 	memcpy(mProjection, bytes, sizeof(mProjection));
 }
 
@@ -65,14 +69,28 @@ void WgpuRenderState::ClearScreen()
 
 void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 {
-	// Linhas e pontos precisam de pipelines de topologia próprios (etapa futura).
-	// Os desenhos não indexados ainda não são usados pelo caminho 2D.
+	if (!mCtx || count <= 0 || index < 0 || !mWorldRenderingReady)
+		return;
+	auto* vertexBuffer = dynamic_cast<WgpuVertexBuffer*>(mVertexBuffer);
+	if (!vertexBuffer || vertexBuffer->Stride() != sizeof(FFlatVertex))
+		return;
+	const uint32_t vertices = GpuIdOf(mVertexBuffer);
+	if (!vertices) return;
+	uzrs_draw3d(mCtx, vertices, CurrentTextureId(), (uint32_t)index,
+		(uint32_t)count, dt == DT_TriangleStrip || dt == DT_TriangleFan, mProjection);
 }
 
 void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 {
-	if (dt != DT_Triangles || !mCtx)
+	if (dt != DT_Triangles || !mCtx || index < 0 || count <= 0)
 		return;
+
+	auto* vertexBuffer = dynamic_cast<WgpuVertexBuffer*>(mVertexBuffer);
+	if (!vertexBuffer)
+	{
+		mSkipped3D++;
+		return;
+	}
 
 	const uint32_t vertices = GpuIdOf(mVertexBuffer);
 	const uint32_t indices = GpuIdOf(mIndexBuffer);
@@ -88,6 +106,24 @@ void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 
 	if (!vertices || !indices)
 		return;
+	if (vertexBuffer->Stride() == sizeof(FFlatVertex))
+	{
+		// The WGPU world pipeline is not enabled until its depth/state setup is
+		// complete.  Do not touch the 3D submission path during map startup.
+		if (!mWorldRenderingReady)
+		{
+			mSkipped3D++;
+			return;
+		}
+		uzrs_draw3d_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
+			(uint32_t)count, (int32_t)mVertexOffsets[0], mProjection);
+		return;
+	}
+	if (vertexBuffer->Stride() != sizeof(F2DDrawer::TwoDVertex))
+	{
+		mSkipped3D++;
+		return;
+	}
 
 	const int32_t* scissor = mScissorEnabled ? mScissor : nullptr;
 

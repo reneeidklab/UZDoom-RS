@@ -52,7 +52,11 @@ void WgpuHardwareTexture::EnsureUploaded(FTexture* tex, int translation, int sca
 	// Um canal = índice de paleta (1 byte); quatro = BGRA (4 bytes).
 	mTexelSize = mChannels == 1 ? 1 : 4;
 
-	FTextureBuffer pixels = tex->CreateTexBuffer(translation, scaleflags);
+	// WGPU always consumes RGBA8.  Ask the engine to expand palette/indexed
+	// textures and apply translation/colormap before uploading; sending the
+	// raw index byte as RGBA makes palette index 0 transparent/black and makes
+	// walls appear missing.
+	FTextureBuffer pixels = tex->CreateTexBuffer(translation, scaleflags | CTF_ProcessData);
 	if (!pixels.mBuffer || pixels.mWidth <= 0 || pixels.mHeight <= 0)
 		return;
 

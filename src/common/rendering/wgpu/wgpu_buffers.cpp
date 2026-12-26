@@ -15,7 +15,7 @@
 void WgpuDataBuffer::BindRange(FRenderState* state, size_t start, size_t length)
 {
 	WgpuRenderState* renderState = dynamic_cast<WgpuRenderState*>(state);
-	if (!renderState || length < 64 || start + 64 > Size())
+	if (!renderState || !Memory() || length < 64 || start + 64 > Size())
 		return;
 
 	const uint8_t* block = static_cast<const uint8_t*>(Memory()) + start;

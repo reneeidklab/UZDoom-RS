@@ -370,7 +370,41 @@ pub extern "C" fn uzrs_draw2d_indexed(
                 scissor,
                 blend: BlendMode::from_raw(blend),
                 projection: matrix,
+                is_3d: false,
+                indexed: true,
+                strip: false,
             });
+        }
+    });
+}
+
+/// Registra um desenho do mundo usando FFlatVertex (stride de 32 bytes).
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d_indexed(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
+    index_buffer: u32, texture: u32, index_offset: u32, index_count: u32,
+    base_vertex: i32, projection: *const f32) {
+    if projection.is_null() { return; }
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        let mut matrix = [0f32; 16];
+        unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 16); }
+        c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer, texture,
+            index_offset, index_count, base_vertex, scissor: None,
+            blend: BlendMode::Alpha, projection: matrix, is_3d: true, indexed: true, strip: false });
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
+    texture: u32, vertex_offset: u32, vertex_count: u32, strip: bool, projection: *const f32) {
+    if projection.is_null() || vertex_count == 0 { return; }
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        let mut matrix = [0f32; 16];
+        unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 16); }
+        if strip {
+            c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer: 0, texture,
+                index_offset: vertex_offset, index_count: vertex_count, base_vertex: 0,
+                scissor: None, blend: BlendMode::Alpha, projection: matrix,
+                is_3d: true, indexed: false, strip: true });
         }
     });
 }

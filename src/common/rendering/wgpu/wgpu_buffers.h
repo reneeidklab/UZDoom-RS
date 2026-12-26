@@ -148,7 +148,14 @@ public:
 	// O layout dos vértices é fixo no pipeline 2D (TwoDVertex). O 3D terá o seu.
 	void SetFormat(int numBindingPoints, int numAttributes, size_t stride, const FVertexBufferAttribute* attrs) override
 	{
+		mStride = stride;
 	}
+
+	// Passo do vértice informado pela engine (24 = 2D, 32 = FFlatVertex do mundo).
+	size_t Stride() const { return mStride; }
+
+private:
+	size_t mStride = 0;
 };
 
 class WgpuIndexBuffer : public WgpuBufferImpl<IIndexBuffer>

@@ -44,7 +44,9 @@ HWViewpointBuffer::HWViewpointBuffer(int pipelineNbr):
 
 HWViewpointBuffer::~HWViewpointBuffer()
 {
-	delete mBuffer;
+	for (int n = 0; n < mPipelineNbr; n++)
+		delete mBufferPipeline[n];
+	mBuffer = nullptr;
 }
 
 
