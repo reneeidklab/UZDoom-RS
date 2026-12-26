@@ -235,6 +235,9 @@ pub struct Renderer2D {
     command_states: Vec<RenderState3D>,
     /// Estado atual, copiado para cada comando ao ser registrado.
     state: RenderState3D,
+    /// Padrão de índices de fan compartilhado: triângulo k = [0, k, k+1].
+    /// Capacidade em triângulos. Criado uma vez e reaproveitado, sem alocar por frame.
+    fan_index: Option<(wgpu::Buffer, u32)>,
 }
 
 impl Renderer2D {
@@ -360,6 +363,7 @@ impl Renderer2D {
             commands: Vec::new(),
             command_states: Vec::new(),
             state: RenderState3D::default(),
+            fan_index: None,
         }
     }
 
@@ -370,6 +374,12 @@ impl Renderer2D {
     }
 
     pub fn create_buffer(&mut self, device: &wgpu::Device, kind: BufferKind, size: u64) -> u32 {
+        // Buffer maior que o limite do device seria inválido e derrubaria o frame inteiro.
+        // Retorna 0 (id nulo): o C++ ignora desenhos com esse buffer.
+        if size > device.limits().max_buffer_size {
+            eprintln!("UZDoom-RS wgpu: buffer de {size} bytes excede o limite de {} bytes", device.limits().max_buffer_size);
+            return 0;
+        }
         let id = self.alloc_id();
         let buffer = make_buffer(device, kind, size);
         self.buffers.insert(id, GpuBuffer { buffer, size, kind });
@@ -562,7 +572,27 @@ impl Renderer2D {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("UZDoom-RS 2D Encoder"),
         });
-        let mut fan_buffers = Vec::new();
+        // Buffer de fan compartilhado: cresce só quando precisa (dobrando a capacidade).
+        let max_fan = commands
+            .iter()
+            .filter(|c| !c.indexed && !c.strip)
+            .map(|c| c.index_count.saturating_sub(2))
+            .max()
+            .unwrap_or(0);
+        let current_cap = self.fan_index.as_ref().map_or(0, |(_, cap)| *cap);
+        if max_fan > current_cap {
+            let cap = max_fan.max(current_cap * 2).max(256);
+            let mut data: Vec<u32> = Vec::with_capacity(cap as usize * 3);
+            for k in 1..=cap {
+                data.extend_from_slice(&[0, k, k + 1]);
+            }
+            let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("UZDoom-RS Fan Index Pattern"),
+                contents: bytemuck::cast_slice(&data),
+                usage: wgpu::BufferUsages::INDEX,
+            });
+            self.fan_index = Some((buffer, cap));
+        }
 
         // Busca antes e depois de destruídos no frame.
         let buffers = &self.buffers;
@@ -648,24 +678,12 @@ impl Renderer2D {
                     );
                 } else if command.strip {
                     pass.draw(command.index_offset..command.index_offset + command.index_count, 0..1);
-                } else {
-                    let mut fan_indices = Vec::with_capacity(command.index_count.saturating_sub(2) as usize * 3);
-                    for n in 1..command.index_count.saturating_sub(1) {
-                        fan_indices.extend_from_slice(&[
-                            command.index_offset,
-                            command.index_offset + n,
-                            command.index_offset + n + 1,
-                        ]);
-                    }
-                    if !fan_indices.is_empty() {
-                        let fan_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("UZDoom-RS Triangle Fan Indices"),
-                            contents: bytemuck::cast_slice(&fan_indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
+                } else if let Some((fan_buffer, _)) = &self.fan_index {
+                    // Fan sem índices próprios: usa o padrão compartilhado, com base no primeiro vértice.
+                    let tris = command.index_count.saturating_sub(2);
+                    if tris > 0 {
                         pass.set_index_buffer(fan_buffer.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..fan_indices.len() as u32, 0, 0..1);
-                        fan_buffers.push(fan_buffer);
+                        pass.draw_indexed(0..tris * 3, command.index_offset as i32, 0..1);
                     }
                 }
             }

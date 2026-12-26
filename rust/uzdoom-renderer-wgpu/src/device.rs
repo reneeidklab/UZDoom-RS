@@ -9,6 +9,8 @@ pub async fn request_device(
         required_features: wgpu::Features::empty(),
         required_limits: wgpu::Limits {
             max_bind_groups: 5,
+            // Modelos com muitos frames passam de 256 MB (limite padrão do wgpu). Pede o máximo do adapter.
+            max_buffer_size: adapter.limits().max_buffer_size,
             ..wgpu::Limits::default()
         },
         ..Default::default()
