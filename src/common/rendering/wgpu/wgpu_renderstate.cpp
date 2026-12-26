@@ -77,7 +77,7 @@ void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
 	const uint32_t vertices = GpuIdOf(mVertexBuffer);
 	if (!vertices) return;
 	uzrs_draw3d(mCtx, vertices, CurrentTextureId(), (uint32_t)index,
-		(uint32_t)count, dt == DT_TriangleStrip || dt == DT_TriangleFan, mProjection);
+		(uint32_t)count, dt == DT_TriangleStrip, mProjection);
 }
 
 void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)

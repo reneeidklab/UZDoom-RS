@@ -5,9 +5,10 @@
 //! num único render pass, com a cor de limpeza do frame.
 
 use std::collections::HashMap;
+use wgpu::util::DeviceExt;
 
 /// Bytes da matriz de projeção de cada comando (mat4x4<f32>).
-const PROJECTION_BYTES: u64 = 64;
+const PROJECTION_BYTES: u64 = 128;
 /// Passo do offset dinâmico do uniform (alinhamento típico do wgpu).
 const UNIFORM_SLOT_BYTES: u64 = 256;
 const INITIAL_SLOTS: u64 = 256;
@@ -120,7 +121,7 @@ pub struct DrawCommand {
     /// Scissor no sistema do GL (origem inferior esquerda): x, y, largura, altura.
     pub scissor: Option<[i32; 4]>,
     pub blend: BlendMode,
-    pub projection: [f32; 16],
+    pub projection: [f32; 32],
     pub is_3d: bool,
     pub indexed: bool,
     pub strip: bool,
@@ -377,6 +378,7 @@ impl Renderer2D {
         target: &wgpu::TextureView,
         surface_size: (u32, u32),
         clear: wgpu::Color,
+        depth_view: &wgpu::TextureView,
     ) {
         let commands = std::mem::take(&mut self.commands);
         let (width, height) = surface_size;
@@ -407,6 +409,7 @@ impl Renderer2D {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("UZDoom-RS 2D Encoder"),
         });
+        let mut fan_buffers = Vec::new();
 
         // Busca antes e depois de destruídos no frame.
         let buffers = &self.buffers;
@@ -476,8 +479,27 @@ impl Renderer2D {
                         command.base_vertex,
                         0..1,
                     );
-                } else {
+                } else if command.strip {
                     pass.draw(command.index_offset..command.index_offset + command.index_count, 0..1);
+                } else {
+                    let mut fan_indices = Vec::with_capacity(command.index_count.saturating_sub(2) as usize * 3);
+                    for n in 1..command.index_count.saturating_sub(1) {
+                        fan_indices.extend_from_slice(&[
+                            command.index_offset,
+                            command.index_offset + n,
+                            command.index_offset + n + 1,
+                        ]);
+                    }
+                    if !fan_indices.is_empty() {
+                        let fan_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("UZDoom-RS Triangle Fan Indices"),
+                            contents: bytemuck::cast_slice(&fan_indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                        pass.set_index_buffer(fan_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..fan_indices.len() as u32, 0, 0..1);
+                        fan_buffers.push(fan_buffer);
+                    }
                 }
             }
         }

@@ -54,7 +54,7 @@ private:
 	uint32_t CurrentTextureId();
 
 	WgpuFfiContext* mCtx;
-	float mProjection[16];
+	float mProjection[32];
 	int mScissor[4];
 	bool mScissorEnabled = false;
 	// Mantido para diagnóstico: o backend ainda não possui um pipeline 3D

@@ -25,6 +25,8 @@ pub struct WgpuFfiContext {
     queue: wgpu::Queue,
     config: wgpu::SurfaceConfiguration,
     renderer: Renderer2D,
+    depth_texture: wgpu::Texture,
+    depth_view: wgpu::TextureView,
 }
 
 impl WgpuFfiContext {
@@ -64,6 +66,7 @@ impl WgpuFfiContext {
         surface.configure(&device, &config);
 
         let renderer = Renderer2D::new(&device, &queue, config.format);
+        let (depth_texture, depth_view) = create_depth(&device, width.max(1), height.max(1));
 
         Ok(Self {
             _instance: instance,
@@ -72,6 +75,8 @@ impl WgpuFfiContext {
             queue,
             config,
             renderer,
+            depth_texture,
+            depth_view,
         })
     }
 
@@ -82,6 +87,9 @@ impl WgpuFfiContext {
         self.config.width = width;
         self.config.height = height;
         self.surface.configure(&self.device, &self.config);
+        let (depth_texture, depth_view) = create_depth(&self.device, width, height);
+        self.depth_texture = depth_texture;
+        self.depth_view = depth_view;
     }
 
     /// Executa os comandos 2D pendentes e apresenta o frame.
@@ -114,9 +122,22 @@ impl WgpuFfiContext {
         let size = (self.config.width, self.config.height);
 
         self.renderer
-            .render(&self.device, &self.queue, &view, size, clear);
+            .render(&self.device, &self.queue, &view, size, clear, &self.depth_view);
         self.queue.present(frame);
     }
+}
+
+fn create_depth(device: &wgpu::Device, width: u32, height: u32) -> (wgpu::Texture, wgpu::TextureView) {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("UZDoom-RS Depth Buffer"),
+        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth24Plus,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[], texture_binding_view_dimension: None,
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    (texture, view)
 }
 
 /// Último erro da camada FFI. Lido pelo C++ com `uzrs_wgpu_last_error`,
@@ -350,8 +371,8 @@ pub extern "C" fn uzrs_draw2d_indexed(
     }
     guard(|| {
         if let Some(c) = unsafe { ctx.as_mut() } {
-            let mut matrix = [0f32; 16];
-            unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 16) };
+            let mut matrix = [0f32; 32];
+            unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 32) };
 
             let scissor = if scissor.is_null() {
                 None
@@ -385,8 +406,8 @@ pub extern "C" fn uzrs_draw3d_indexed(ctx: *mut WgpuFfiContext, vertex_buffer: u
     base_vertex: i32, projection: *const f32) {
     if projection.is_null() { return; }
     guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
-        let mut matrix = [0f32; 16];
-        unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 16); }
+        let mut matrix = [0f32; 32];
+        unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 32); }
         c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer, texture,
             index_offset, index_count, base_vertex, scissor: None,
             blend: BlendMode::Alpha, projection: matrix, is_3d: true, indexed: true, strip: false });
@@ -398,8 +419,8 @@ pub extern "C" fn uzrs_draw3d(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
     texture: u32, vertex_offset: u32, vertex_count: u32, strip: bool, projection: *const f32) {
     if projection.is_null() || vertex_count == 0 { return; }
     guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
-        let mut matrix = [0f32; 16];
-        unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 16); }
+        let mut matrix = [0f32; 32];
+        unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 32); }
         if strip {
             c.renderer.push_command(DrawCommand { vertex_buffer, index_buffer: 0, texture,
                 index_offset: vertex_offset, index_count: vertex_count, base_vertex: 0,
