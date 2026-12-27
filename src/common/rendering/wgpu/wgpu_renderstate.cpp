@@ -9,7 +9,9 @@
 **
 */
 
+#include <algorithm>
 #include <cstring>
+#include <limits>
 
 #include "wgpu_renderstate.h"
 #include "wgpu_buffers.h"
@@ -17,6 +19,7 @@
 #include "hw_material.h"
 #include "printf.h"
 #include "v_2ddrawer.h"
+#include "v_video.h"
 #include "flatvertices.h"
 #include "i_modelvertexbuffer.h"
 #include "hwrenderer/data/hw_skydome.h"
@@ -41,13 +44,17 @@ void WgpuRenderState::SetProjection(const uint8_t* bytes)
 
 void WgpuRenderState::SetViewpointLighting(const uint8_t* bytes, size_t length)
 {
-	// HWViewpointUniforms: mGlobVis em 224 e mPalLightLevels em 228.
-	if (!bytes || length < 232)
+	// HWViewpointUniforms (hw_viewpointuniforms.h), offsets em bytes:
+	// uCameraPos 192, mClipLine 208, mGlobVis 224, mPalLightLevels 228,
+	// mClipHeight 236, mClipHeightDirection 240.
+	if (!bytes || length < 244)
 		return;
+	memcpy(mCameraPos, bytes + 192, sizeof(mCameraPos));
+	memcpy(mClipLine, bytes + 208, sizeof(mClipLine));
 	memcpy(&mGlobVis, bytes + 224, sizeof(float));
 	memcpy(&mPalLightLevels, bytes + 228, sizeof(int));
-	// Posição da câmera (uCameraPos) em 192..204.
-	memcpy(mCameraPos, bytes + 192, sizeof(mCameraPos));
+	memcpy(&mClipHeight, bytes + 236, sizeof(float));
+	memcpy(&mClipHeightDirection, bytes + 240, sizeof(float));
 }
 
 uint32_t WgpuRenderState::CurrentTextureId()
@@ -120,11 +127,90 @@ void WgpuRenderState::SyncRenderState()
 	s.camera[1] = mCameraPos[1];
 	s.camera[2] = mCameraPos[2];
 
+	// Stencil, máscara de cor e profundidade forçada.
+	s.stencil_test = mStencilTest;
+	s.stencil_op = (uint32_t)mStencilOp;
+	s.stencil_ref = mStencilRef;
+	s.color_mask = (uint32_t)mColorMask;
+	s.depth_far = mDepthFar;
+
+	// Blend do render style (RenderStyle do GL), igual a ApplyBlendMode.
+	s.blend = PackBlend();
+
+	// Recortes: faixa de translucidez (uClipSplit), plano de altura e linha de portal.
+	s.clip_split[0] = mClipSplit[0];
+	s.clip_split[1] = mClipSplit[1];
+	s.clip_height[0] = mClipHeight;
+	s.clip_height[1] = mClipHeightDirection;
+	memcpy(s.clip_line, mClipLine, sizeof(s.clip_line));
+
 	if (mSyncValid && memcmp(&s, &mLastSynced, sizeof(s)) == 0)
 		return;
 	mLastSynced = s;
 	mSyncValid = true;
 	uzrs_set_render_state(mCtx, &s);
+}
+
+// Caixa dos vértices referenciados por indices[index .. index + count). Falso se o intervalo não
+// pode ser medido: falta espelho na CPU, o intervalo sai do buffer ou aponta para um vértice inexistente.
+bool WgpuRenderState::WorldBounds(WgpuVertexBuffer* vb, WgpuIndexBuffer* ib, uint32_t index, uint32_t count, float* outMin, float* outMax)
+{
+	if (!vb || !ib || count == 0)
+		return false;
+	const uint8_t* vdata = vb->ShadowData();
+	const uint8_t* idata = ib->ShadowData();
+	if (!vdata || !idata)
+		return false;
+	const uint64_t vertexCount = vb->ShadowSize() / sizeof(FFlatVertex);
+	// Índices são uint32 (4 bytes), como no pipeline do Rust.
+	if (((uint64_t)index + count) * sizeof(uint32_t) > ib->ShadowSize())
+		return false;
+
+	for (int k = 0; k < 3; k++)
+	{
+		outMin[k] = std::numeric_limits<float>::max();
+		outMax[k] = -std::numeric_limits<float>::max();
+	}
+	for (uint64_t i = index; i < (uint64_t)index + count; i++)
+	{
+		uint32_t v;
+		memcpy(&v, idata + i * sizeof(uint32_t), sizeof(v));
+		if (v >= vertexCount)
+			return false;
+		// FFlatVertex: posição nos três primeiros floats, no mesmo espaço que o shader usa.
+		float pos[3];
+		memcpy(pos, vdata + (size_t)v * sizeof(FFlatVertex), sizeof(pos));
+		for (int k = 0; k < 3; k++)
+		{
+			outMin[k] = std::min(outMin[k], pos[k]);
+			outMax[k] = std::max(outMax[k], pos[k]);
+		}
+	}
+	return true;
+}
+
+// Mesma medida, com cache. A chave inclui as gerações de escrita dos dois buffers, então
+// qualquer atualização de conteúdo gera uma nova medida.
+bool WgpuRenderState::CachedWorldBox(WgpuVertexBuffer* vb, WgpuIndexBuffer* ib, uint32_t index, uint32_t count, float* outMin, float* outMax)
+{
+	if (!vb || !ib)
+		return false;
+	const WorldBoxKey key(vb->GetGpuId(), ib->GetGpuId(), index, count, vb->WriteGeneration(), ib->WriteGeneration());
+	auto it = mWorldBoxes.find(key);
+	if (it == mWorldBoxes.end())
+	{
+		// O cache cresce com os intervalos desenhados. Limite simples: recomeça ao passar do teto.
+		if (mWorldBoxes.size() >= 8192)
+			mWorldBoxes.clear();
+		WorldBox box;
+		box.valid = WorldBounds(vb, ib, index, count, box.min, box.max);
+		it = mWorldBoxes.emplace(key, box).first;
+	}
+	if (!it->second.valid)
+		return false;
+	memcpy(outMin, it->second.min, sizeof(it->second.min));
+	memcpy(outMax, it->second.max, sizeof(it->second.max));
+	return true;
 }
 
 void WgpuRenderState::Draw(int dt, int index, int count, bool apply)
@@ -202,15 +288,24 @@ void WgpuRenderState::DrawIndexed(int dt, int index, int count, bool apply)
 	SyncRenderState();
 	if (vertexBuffer->Stride() == sizeof(FFlatVertex))
 	{
-		// The WGPU world pipeline is not enabled until its depth/state setup is
-		// complete.  Do not touch the 3D submission path during map startup.
+		// O pipeline do mundo só é usado depois da inicialização do mapa.
 		if (!mWorldRenderingReady)
 		{
 			mSkipped3D++;
 			return;
 		}
-		uzrs_draw3d_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
-			(uint32_t)count, 0, mProjection);
+		float bmin[3], bmax[3];
+		if (CachedWorldBox(vertexBuffer, static_cast<WgpuIndexBuffer*>(mIndexBuffer), (uint32_t)index, (uint32_t)count, bmin, bmax))
+		{
+			const float bounds[6] = { bmin[0], bmin[1], bmin[2], bmax[0], bmax[1], bmax[2] };
+			uzrs_draw3d_indexed_bounded(mCtx, vertices, indices, texture, (uint32_t)index,
+				(uint32_t)count, 0, mProjection, bounds);
+		}
+		else
+		{
+			uzrs_draw3d_indexed(mCtx, vertices, indices, texture, (uint32_t)index,
+				(uint32_t)count, 0, mProjection);
+		}
 		return;
 	}
 	if (vertexBuffer->Stride() == sizeof(FModelVertex))
@@ -261,30 +356,55 @@ void WgpuRenderState::SetDepthFunc(int func)
 
 void WgpuRenderState::SetDepthRange(float min, float max)
 {
+	// O GL usa (1,1) para desenhar na profundidade mais distante (base dos portais e espelhos).
+	mDepthFar = (min >= 1.0f && max >= 1.0f);
 }
 
 void WgpuRenderState::SetColorMask(bool r, bool g, bool b, bool a)
 {
+	mColorMask = (r ? 1 : 0) | (g ? 2 : 0) | (b ? 4 : 0) | (a ? 8 : 0);
 }
 
+// Igual ao GL: glStencilFunc(GL_EQUAL, screen->stencilValue + offs, ~0) e glStencilOp(KEEP, KEEP, op).
+// O valor de referência é capturado aqui, no momento da chamada, como no GL.
 void WgpuRenderState::SetStencil(int offs, int op, int flags)
 {
+	mStencilTest = true;
+	mStencilOp = op;
+	mStencilRef = (uint32_t)(screen->stencilValue + offs);
+	if (flags != -1)
+	{
+		// SF_ColorMaskOff e SF_DepthMaskOff, como no GL.
+		mColorMask = (flags & SF_ColorMaskOff) ? 0 : 15;
+		mDepthWrite = !(flags & SF_DepthMaskOff);
+	}
 }
 
 void WgpuRenderState::SetCulling(int mode)
 {
+	// Sem efeito por enquanto. O GL usa culling só nos modelos (espelhos invertem a ordem
+	// de faces). Ligar culling no wgpu depende da convenção de enrolamento validada no backend.
 }
 
 void WgpuRenderState::EnableClipDistance(int num, bool state)
 {
+	// Sem efeito: o wgpu não tem clip distances. Os planos de recorte chegam pelo viewpoint
+	// (mClipHeight, mClipLine, uClipSplit) e são aplicados por descarte no fragment shader.
 }
 
 void WgpuRenderState::Clear(int targets)
 {
+	// Limpeza no meio do frame: vira um comando (triângulo de tela cheia) na ordem certa.
+	const uint32_t bits = ((targets & CT_Depth) ? 1u : 0u) | ((targets & CT_Stencil) ? 2u : 0u);
+	if (!mCtx || !mWorldRenderingReady || bits == 0)
+		return;
+	SyncRenderState();
+	uzrs_draw3d_clear(mCtx, bits);
 }
 
 void WgpuRenderState::EnableStencil(bool on)
 {
+	// Sempre ligado no 3D. O teste só fica ativo depois do primeiro SetStencil (ver SetStencil).
 }
 
 void WgpuRenderState::SetScissor(int x, int y, int w, int h)
@@ -316,6 +436,27 @@ void WgpuRenderState::EnableMultisampling(bool on)
 
 void WgpuRenderState::EnableLineSmooth(bool on)
 {
+}
+
+// Empacota o RenderStyle no formato de RenderState3D::blend. Mesma tabela do GL
+// (FGLRenderState::ApplyBlendMode): fatores pelo índice de blendstyles (módulo 10, o tamanho da
+// tabela), operações 1 = Add, 2 = Subtract, 3 = ReverseSubtract. Qualquer outra operação é o
+// estilo fuzz do GL, que usa DST_COLOR (6) e ONE_MINUS_SRC_ALPHA (3) com Add.
+uint32_t WgpuRenderState::PackBlend() const
+{
+	const int styleAlphaMax = 10;
+	int src = mRenderStyle.SrcAlpha % styleAlphaMax;
+	int dst = mRenderStyle.DestAlpha % styleAlphaMax;
+	const int op = mRenderStyle.BlendOp & 15;
+	uint32_t blendOp = 1; // Add
+	if (op == 2) blendOp = 2;
+	else if (op == 3) blendOp = 3;
+	else if (op != 1)
+	{
+		src = 6; // GL_DST_COLOR
+		dst = 3; // GL_ONE_MINUS_SRC_ALPHA
+	}
+	return (uint32_t)src | ((uint32_t)dst << 8) | (blendOp << 16);
 }
 
 void WgpuRenderState::EnableDrawBuffers(int count, bool apply)

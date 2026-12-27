@@ -47,6 +47,7 @@ public:
 	void SetData(size_t size, const void* data, BufferUsageType type) override
 	{
 		mShadow.assign(size, 0);
+		++mWriteGeneration;
 		if (data) memcpy(mShadow.data(), data, size);
 		Adopt(size);
 		CreateGpu(size);
@@ -108,6 +109,12 @@ public:
 		return mGpuId;
 	}
 
+	// Espelho na CPU. O culling de mundo (WgpuRenderState::WorldBounds) lê os vértices e índices daqui.
+	const uint8_t* ShadowData() const { return mShadow.data(); }
+	size_t ShadowSize() const { return mShadow.size(); }
+	// Incrementa a cada escrita de conteúdo: quem guarda cache por intervalo usa isto para invalidar.
+	uint64_t WriteGeneration() const { return mWriteGeneration; }
+
 protected:
 	void Adopt(size_t size)
 	{
@@ -129,6 +136,7 @@ protected:
 
 	void GpuWrite(size_t offset, size_t size)
 	{
+		++mWriteGeneration;
 		if (!mGpuId || !mCtx || size == 0 || offset + size > mShadow.size()) return;
 		uzrs_buffer_write(mCtx, mGpuId, (uint64_t)offset, mShadow.data() + offset, (uint64_t)size);
 	}
@@ -136,6 +144,7 @@ protected:
 	WgpuFfiContext* mCtx;
 	WgpuBufferKindId mKind;
 	uint32_t mGpuId = 0;
+	uint64_t mWriteGeneration = 0;
 	std::vector<uint8_t> mShadow;
 };
 

@@ -77,7 +77,7 @@ impl Presenter {
         });
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("Scaled depth"), size: extent, mip_level_count: 1, sample_count: 1,
-            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Depth24Plus,
+            dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Depth24PlusStencil8,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[], texture_binding_view_dimension: None,
         });
         let color_view = color.create_view(&Default::default());

@@ -17,6 +17,19 @@
 #define SKY_MARK (UINT32_MAX - 1)
 
 /**
+ * Marca em `index_buffer` uma limpeza de profundidade/stencil. `index_offset` guarda os alvos:
+ * bit 0 = profundidade (para 1.0), bit 1 = stencil (para 0).
+ */
+#define CLEAR_MARK (UINT32_MAX - 2)
+
+/**
+ * Blend padrão (alpha), empacotado: src = SrcAlpha (2), dst = OneMinusSrcAlpha (3), op = Add (1).
+ * Formato do `blend` de RenderState3D: bits 0..8 = fator de origem, 8..16 = fator de destino,
+ * 16..24 = operação. Os índices de fator seguem a tabela blendstyles do GL (ver `blend_factor`).
+ */
+#define DEFAULT_BLEND ((2 | (3 << 8)) | (1 << 16))
+
+/**
  * Contexto opaco criado por `uzrs_wgpu_create`.
  */
 typedef struct WgpuFfiContext WgpuFfiContext;
@@ -46,6 +59,15 @@ typedef struct WgpuRenderStateC {
   int32_t light_index;
   float dyn_light[3];
   float camera[3];
+  bool stencil_test;
+  uint32_t stencil_op;
+  uint32_t stencil_ref;
+  uint32_t color_mask;
+  bool depth_far;
+  float clip_split[2];
+  float clip_height[2];
+  float clip_line[4];
+  uint32_t blend;
 } WgpuRenderStateC;
 
 #ifdef __cplusplus
@@ -150,6 +172,21 @@ void uzrs_draw2d_indexed(struct WgpuFfiContext *ctx,
                          const float *projection);
 
 /**
+ * Como `uzrs_draw3d_indexed`, mas com a caixa dos vértices do desenho, em espaço do mundo.
+ * `bounds` aponta para 6 floats: mínimo (x, y, z) e máximo (x, y, z). Um desenho fora do
+ * frustum da câmera é descartado antes de ir para a GPU.
+ */
+void uzrs_draw3d_indexed_bounded(struct WgpuFfiContext *ctx,
+                                 uint32_t vertex_buffer,
+                                 uint32_t index_buffer,
+                                 uint32_t texture,
+                                 uint32_t index_offset,
+                                 uint32_t index_count,
+                                 int32_t base_vertex,
+                                 const float *projection,
+                                 const float *bounds);
+
+/**
  * Registra um desenho do mundo usando FFlatVertex (stride de 32 bytes).
  */
 void uzrs_draw3d_indexed(struct WgpuFfiContext *ctx,
@@ -211,6 +248,12 @@ void uzrs_draw3d_list(struct WgpuFfiContext *ctx,
                       uint32_t vertex_offset,
                       uint32_t vertex_count,
                       const float *projection);
+
+/**
+ * Registra uma limpeza de profundidade e/ou stencil no meio do frame.
+ * `targets`: bit 0 = profundidade (para 1.0), bit 1 = stencil (para 0).
+ */
+void uzrs_draw3d_clear(struct WgpuFfiContext *ctx, uint32_t targets);
 
 /**
  * Define o estado 3D dos próximos desenhos (profundidade, alpha, modelo, luz e cor).

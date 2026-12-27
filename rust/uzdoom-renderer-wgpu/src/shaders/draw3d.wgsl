@@ -3,6 +3,8 @@ struct DrawUniform {
     alpha: vec4<f32>,
     light: vec4<f32>,
     vcolor: vec4<f32>,
+    // x: profundidade forçada em 1.0 (glDepthRange(1,1)); y, z: faixa de translucidez (uClipSplit).
+    flags: vec4<f32>,
 };
 struct FrameUniform {
     projection: mat4x4<f32>,
@@ -11,6 +13,10 @@ struct FrameUniform {
     pal: vec4<u32>,
     dynlight: vec4<f32>,
     camera: vec4<f32>,
+    // x: altura do plano de clipe (uClipHeight); y: direção (uClipHeightDirection). z, w: sem uso.
+    clip: vec4<f32>,
+    // uClipLine: linha de portal de linha e de espelho (x, y, z, w).
+    clipline: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> viewpoint: DrawUniform;
 @group(3) @binding(0) var<uniform> frame: FrameUniform;
@@ -25,7 +31,7 @@ struct Out {
     @location(0) uv: vec2<f32>,
     // Profundidade na view (positiva para dentro da tela), igual a pixelpos.w da GL.
     @location(1) depth: f32,
-    // Posição no mundo (pixelpos.xyz da GL), usada pelas luzes dinâmicas.
+    // Posição no mundo (pixelpos.xyz da GL), usada pelas luzes dinâmicas e pelos recortes.
     @location(2) wpos: vec3<f32>,
 };
 
@@ -36,7 +42,12 @@ fn transform_model(position: vec3<f32>, model: mat4x4<f32>) -> Out {
     let clip = frame.projection * eye;
     // UZDoom's matrices use OpenGL NDC depth (-1..1); WGPU uses (0..1).
     // Convert after projection, before rasterization/depth testing.
-    o.position = vec4<f32>(clip.x, clip.y, clip.z * 0.5 + clip.w * 0.5, clip.w);
+    var z = clip.z * 0.5 + clip.w * 0.5;
+    // glDepthRange(1,1): a profundidade do desenho é sempre a mais distante.
+    if (viewpoint.flags.x > 0.5) {
+        z = clip.w;
+    }
+    o.position = vec4<f32>(clip.x, clip.y, z, clip.w);
     o.depth = -eye.z;
     o.wpos = world.xyz;
     return o;
@@ -57,6 +68,17 @@ struct ModelIn { @location(4) m0: vec4<f32>, @location(5) m1: vec4<f32>, @locati
     var o = transform_model(v.position + (v.next_position - v.position) * viewpoint.alpha.y, mat4x4<f32>(v.m0, v.m1, v.m2, v.m3));
     o.uv = v.uv;
     return o;
+}
+
+// Limpeza de profundidade e/ou stencil: triângulo de tela cheia em profundidade 1.0. Não usa vértices.
+@vertex fn vs_clear(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((i << 1u) & 2u) * 2.0 - 1.0;
+    let y = f32(i & 2u) * 2.0 - 1.0;
+    return vec4<f32>(x, y, 1.0, 1.0);
+}
+
+@fragment fn fs_clear() -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
 }
 
 // Equação de colormap do ZDoom (R_ZDoomColormap em main.fp), com o quantizador de
@@ -122,6 +144,24 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     }
 
     let texel = textureSample(draw_texture, draw_sampler, v.uv);
+
+    // Recortes do GL (main.vp), depois do textureSample para manter o fluxo uniforme.
+    // ClipDistance0: plano de altura (espelho plano), senão linha de portal.
+    if (frame.clip.y != 0.0) {
+        if ((v.wpos.y - frame.clip.x) * frame.clip.y < 0.0) {
+            discard;
+        }
+    } else if (frame.clipline.x > -1000000.0) {
+        let d = -((v.wpos.z - frame.clipline.y) * frame.clipline.z + (frame.clipline.x - v.wpos.x) * frame.clipline.w) + 1.0 / 32768.0;
+        if (d < 0.0) {
+            discard;
+        }
+    }
+    // ClipDistance1/2: faixa de translucidez (uClipSplit).
+    if (v.wpos.y < viewpoint.flags.y || v.wpos.y > viewpoint.flags.z) {
+        discard;
+    }
+
     // Alpha test: sem isso, texels transparentes escrevem profundidade e recortam o que está atrás.
     if (texel.a < viewpoint.alpha.x) {
         discard;

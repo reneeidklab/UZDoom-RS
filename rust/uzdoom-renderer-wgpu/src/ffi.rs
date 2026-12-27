@@ -16,6 +16,7 @@ use wgpu::rwh::{RawDisplayHandle, RawWindowHandle, Win32WindowHandle, WindowsDis
 use crate::adapter::request_adapter_for_surface;
 use crate::device::request_device;
 use crate::draw2d::{BlendMode, BufferKind, DrawCommand, LIST_MARK, RenderState3D, Renderer2D, SKY_MARK};
+// CLEAR_MARK: limpeza de profundidade/stencil (ver uzrs_draw3d_clear).
 use crate::model_loader::{load_model, Md3Animator};
 use crate::instance::create_instance;
 
@@ -57,7 +58,32 @@ pub extern "C" fn uzrs_render_stats(ctx: *const WgpuFfiContext, out: *mut WgpuRe
     true
 }
 
-struct Md3Runtime { animator: Md3Animator, vertex_buffer: u32, index_buffer: u32 }
+struct Md3Runtime { animator: Md3Animator, vertex_buffer: u32, index_buffer: u32, sphere: [f32; 4] }
+
+/// Esfera que envolve todos os frames de um modelo, em espaço do modelo (centro xyz, raio em w).
+/// Os frames são interpolados linearmente, então ficam dentro da esfera. Sem vértices, o raio é
+/// infinito: o modelo nunca é descartado.
+fn frames_sphere(frames: &[Vec<crate::vertex::Vertex>]) -> [f32; 4] {
+    let mut min = [f32::INFINITY; 3];
+    let mut max = [f32::NEG_INFINITY; 3];
+    for v in frames.iter().flatten() {
+        for k in 0..3 {
+            min[k] = min[k].min(v.position[k]);
+            max[k] = max[k].max(v.position[k]);
+        }
+    }
+    if !min[0].is_finite() {
+        return [0.0, 0.0, 0.0, f32::INFINITY];
+    }
+    let center = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5];
+    let mut radius2 = 0f32;
+    for v in frames.iter().flatten() {
+        let d = [v.position[0] - center[0], v.position[1] - center[1], v.position[2] - center[2]];
+        radius2 = radius2.max(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    }
+    // Pequena folga contra arredondamento na raiz.
+    [center[0], center[1], center[2], radius2.sqrt() + 1e-4]
+}
 
 impl WgpuFfiContext {
     fn new(
@@ -463,6 +489,34 @@ pub extern "C" fn uzrs_draw2d_indexed(
     });
 }
 
+/// Como `uzrs_draw3d_indexed`, mas com a caixa dos vértices do desenho, em espaço do mundo.
+/// `bounds` aponta para 6 floats: mínimo (x, y, z) e máximo (x, y, z). Um desenho fora do
+/// frustum da câmera é descartado antes de ir para a GPU.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d_indexed_bounded(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
+    index_buffer: u32, texture: u32, index_offset: u32, index_count: u32,
+    base_vertex: i32, projection: *const f32, bounds: *const f32) {
+    if projection.is_null() || bounds.is_null() { return; }
+    let b = unsafe { std::slice::from_raw_parts(bounds, 6) };
+    let sphere = aabb_sphere([b[0], b[1], b[2]], [b[3], b[4], b[5]]);
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        let mut matrix = [0f32; 32];
+        unsafe { std::ptr::copy_nonoverlapping(projection, matrix.as_mut_ptr(), 32); }
+        c.renderer.push_command_bounded(DrawCommand { vertex_buffer, index_buffer, texture,
+            index_offset, index_count, base_vertex, scissor: None, blend: BlendMode::Alpha,
+            projection: matrix, is_3d: true, indexed: true, strip: false, model_vertex: false },
+            sphere);
+    });
+}
+
+/// Esfera que envolve uma caixa alinhada aos eixos: centro e meia diagonal, com uma pequena folga.
+fn aabb_sphere(min: [f32; 3], max: [f32; 3]) -> [f32; 4] {
+    let center = [(min[0] + max[0]) * 0.5, (min[1] + max[1]) * 0.5, (min[2] + max[2]) * 0.5];
+    let half = [(max[0] - min[0]) * 0.5, (max[1] - min[1]) * 0.5, (max[2] - min[2]) * 0.5];
+    let radius = (half[0] * half[0] + half[1] * half[1] + half[2] * half[2]).sqrt();
+    [center[0], center[1], center[2], radius + 1e-3]
+}
+
 /// Registra um desenho do mundo usando FFlatVertex (stride de 32 bytes).
 #[unsafe(no_mangle)]
 pub extern "C" fn uzrs_draw3d_indexed(ctx: *mut WgpuFfiContext, vertex_buffer: u32,
@@ -615,6 +669,25 @@ pub struct WgpuRenderStateC {
     pub light_index: i32,
     pub dyn_light: [f32; 3],
     pub camera: [f32; 3],
+    pub stencil_test: bool,
+    pub stencil_op: u32,
+    pub stencil_ref: u32,
+    pub color_mask: u32,
+    pub depth_far: bool,
+    pub clip_split: [f32; 2],
+    pub clip_height: [f32; 2],
+    pub clip_line: [f32; 4],
+    pub blend: u32,
+}
+
+/// Registra uma limpeza de profundidade e/ou stencil no meio do frame.
+/// `targets`: bit 0 = profundidade (para 1.0), bit 1 = stencil (para 0).
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_draw3d_clear(ctx: *mut WgpuFfiContext, targets: u32) {
+    if targets & 3 == 0 { return; }
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        c.renderer.push_clear(targets & 3);
+    });
 }
 
 /// Define o estado 3D dos próximos desenhos (profundidade, alpha, modelo, luz e cor).
@@ -639,6 +712,15 @@ pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, state: *const 
                 light_index: s.light_index,
                 dyn_light: s.dyn_light,
                 camera: s.camera,
+                stencil_test: s.stencil_test,
+                stencil_op: s.stencil_op,
+                stencil_ref: s.stencil_ref,
+                color_mask: s.color_mask,
+                depth_far: s.depth_far,
+                clip_split: s.clip_split,
+                clip_height: s.clip_height,
+                clip_line: s.clip_line,
+                blend: s.blend,
                 ..RenderState3D::default()
             });
         }
@@ -665,7 +747,8 @@ pub extern "C" fn uzrs_md3_create(ctx: *mut WgpuFfiContext, name: *const std::ff
         let mut id = c.next_md3;
         while c.md3.contains_key(&id) { id = id.wrapping_add(1).max(1); }
         c.next_md3 = id.wrapping_add(1);
-        c.md3.insert(id, Md3Runtime { animator, vertex_buffer: vb, index_buffer: ib });
+        let sphere = frames_sphere(&animator.model.frames);
+        c.md3.insert(id, Md3Runtime { animator, vertex_buffer: vb, index_buffer: ib, sphere });
         out = id;
     });
     out
@@ -688,10 +771,10 @@ pub extern "C" fn uzrs_md3_draw(ctx: *mut WgpuFfiContext, id: u32, texture: u32,
             let next = if frame + 1 < n { frame + 1 } else if m.animator.looping { 0 } else { frame };
             let stride = m.animator.model.frames[0].len();
             let t = (m.animator.time * m.animator.fps).fract();
-            c.renderer.push_command(DrawCommand { vertex_buffer: m.vertex_buffer, index_buffer: m.index_buffer,
+            c.renderer.push_command_bounded(DrawCommand { vertex_buffer: m.vertex_buffer, index_buffer: m.index_buffer,
                 texture, index_offset: 0, index_count: m.animator.model.indices.len() as u32,
                 base_vertex: (frame * stride) as i32, scissor: None, blend: BlendMode::Alpha,
-                projection: p, is_3d: true, indexed: true, strip: false, model_vertex: true });
+                projection: p, is_3d: true, indexed: true, strip: false, model_vertex: true }, m.sphere);
             c.renderer.set_last_model_frame((next * stride) as i32, t);
         }
     });
@@ -730,12 +813,12 @@ pub extern "C" fn uzrs_md3_draw_instanced(ctx: *mut WgpuFfiContext, id: u32, tex
             let t = (m.animator.time * m.animator.fps).fract();
             let matrices = unsafe { std::slice::from_raw_parts(matrices, count as usize * 16) };
             for matrix in matrices.chunks_exact(16) {
-                c.renderer.push_command(DrawCommand {
+                c.renderer.push_command_bounded(DrawCommand {
                     vertex_buffer: m.vertex_buffer, index_buffer: m.index_buffer, texture,
                     index_offset: 0, index_count: m.animator.model.indices.len() as u32,
                     base_vertex: (frame * stride) as i32, scissor: None, blend: BlendMode::Alpha,
                     projection: p, is_3d: true, indexed: true, strip: false, model_vertex: true,
-                });
+                }, m.sphere);
                 c.renderer.set_last_model_frame((next * stride) as i32, t);
                 c.renderer.set_last_model_matrix(matrix.try_into().unwrap());
             }

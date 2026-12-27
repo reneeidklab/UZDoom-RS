@@ -5,6 +5,9 @@
 ** buffers) são herdados e guardados pela engine. Aqui ficam os métodos que
 ** traduzem o estado em comandos do Rust.
 **
+** Stencil, máscara de cor, depth range e recortes seguem a semântica do backend GL
+** (gl_renderstate.cpp): ver os comentários em cada método.
+**
 **---------------------------------------------------------------------------
 **
 ** SPDX-License-Identifier: GPL-3.0-or-later
@@ -15,11 +18,15 @@
 
 #include <cstdint>
 #include <cstddef>
+#include <map>
+#include <tuple>
 
 #include "hw_renderstate.h"
 #include "uzdoom_renderer_wgpu.h"
 
 class FLightBuffer;
+class WgpuVertexBuffer;
+class WgpuIndexBuffer;
 
 class WgpuRenderState final : public FRenderState
 {
@@ -29,7 +36,7 @@ public:
 
 	// Recebe o bloco de projeção e view (duas mat4x4, 128 bytes) de um bloco de viewpoint.
 	void SetProjection(const uint8_t* bytes);
-	// Lê uGlobVis e uPalLightLevels do bloco de viewpoint (offsets 224 e 228).
+	// Lê uGlobVis, uPalLightLevels, uCameraPos, uClipLine e uClipHeight(+Direction) do bloco de viewpoint.
 	void SetViewpointLighting(const uint8_t* bytes, size_t length);
 	// Buffer de luzes da engine (FLightBuffer). O id da GPU sai do buffer ativo do frame.
 	void SetLightBuffer(FLightBuffer* lights) { mLightBuffer = lights; }
@@ -39,7 +46,7 @@ public:
 	void Draw(int dt, int index, int count, bool apply = true) override;
 	void DrawIndexed(int dt, int index, int count, bool apply = true) override;
 
-	// Estado imediato. Sem efeito nesta etapa (2D só usa triângulos sem profundidade).
+	// Estado imediato. Enviado ao Rust junto com cada desenho 3D.
 	bool SetDepthClamp(bool on) override;
 	void SetDepthMask(bool on) override;
 	void SetDepthFunc(int func) override;
@@ -59,27 +66,48 @@ public:
 
 private:
 	uint32_t CurrentTextureId();
-	// Envia ao Rust o estado de profundidade e alpha atuais antes de um desenho 3D.
+	// Envia ao Rust o estado 3D atual antes de um desenho (só quando algo mudou).
 	void SyncRenderState();
+	// Empacota o RenderStyle atual no formato de RenderState3D::blend (ver draw2d.rs).
+	uint32_t PackBlend() const;
+	// Caixa dos vértices de um intervalo de índices (FFlatVertex), com cache por geração dos buffers.
+	bool CachedWorldBox(WgpuVertexBuffer* vb, WgpuIndexBuffer* ib, uint32_t index, uint32_t count, float* outMin, float* outMax);
+	static bool WorldBounds(WgpuVertexBuffer* vb, WgpuIndexBuffer* ib, uint32_t index, uint32_t count, float* outMin, float* outMax);
 
 	WgpuFfiContext* mCtx;
 	float mProjection[32];
 	int mScissor[4];
 	bool mScissorEnabled = false;
-	// Mantido para diagnóstico: o backend ainda não possui um pipeline 3D
-	// nativo para cada formato de vértice da engine. Descartar explicitamente
-	// esses draws evita enviar um layout 40-byte para o pipeline 2D.
+	// Desenhos descartados por falta de pipeline ou de buffer (diagnóstico).
 	uint32_t mSkipped3D = 0;
 	bool mWorldRenderingReady = false;
 	// Estado de profundidade e alpha, aplicado pelos setters da engine.
 	bool mDepthTest = true;
 	bool mDepthWrite = true;
 	int mDepthFunc = 0; // EDepthFunc: 0 Less, 1 LEqual, 2 Always
+	// glDepthRange(1,1): a profundidade do desenho vira 1.0.
+	bool mDepthFar = false;
+	// Stencil: glStencilFunc(GL_EQUAL, screen->stencilValue + offs) e glStencilOp(KEEP, KEEP, op).
+	// Depois do primeiro SetStencil, o teste fica ativo, como no GL.
+	bool mStencilTest = false;
+	int mStencilOp = 0;       // SOP_Keep, SOP_Increment ou SOP_Decrement
+	uint32_t mStencilRef = 0;
+	// Máscara de cor: bits 1 = R, 2 = G, 4 = B, 8 = A.
+	int mColorMask = 15;
 	float mGlobVis = 1.0f;
 	int mPalLightLevels = 0;
+	// Recortes do viewpoint (HWViewpointUniforms): altura do plano, direção e linha de clipe.
+	float mClipHeight = 0.0f;
+	float mClipHeightDirection = 0.0f;
+	float mClipLine[4] = { -10000000.0f, 0.0f, 0.0f, 0.0f };
 	FLightBuffer* mLightBuffer = nullptr;
 	float mCameraPos[3] = { 0.0f, 0.0f, 0.0f };
 	// Último estado enviado ao Rust. Evita a chamada FFI quando nada mudou.
 	WgpuRenderStateC mLastSynced{};
 	bool mSyncValid = false;
+
+	// Caixas de intervalos do mundo. Chave: buffers, índices e gerações de escrita.
+	struct WorldBox { bool valid = false; float min[3] = {}; float max[3] = {}; };
+	using WorldBoxKey = std::tuple<uint32_t, uint32_t, uint32_t, uint32_t, uint64_t, uint64_t>;
+	std::map<WorldBoxKey, WorldBox> mWorldBoxes;
 };

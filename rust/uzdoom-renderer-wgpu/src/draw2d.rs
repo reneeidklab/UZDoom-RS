@@ -1,15 +1,17 @@
 //! Renderer 2D e 3D do backend wgpu.
 //!
 //! O C++ registra buffers e texturas, e grava comandos de desenho indexados
-//! durante a UZDoom. Cada comando guarda o estado de profundidade e o limiar
-//! de alpha que estavam ativos quando foi gravado. `render` executa todos os
-//! comandos pendentes num único render pass por etapa, com a cor de limpeza.
+//! durante a UZDoom. Cada comando guarda o estado de profundidade, stencil,
+//! máscara de cor, blend (render style) e recortes que estavam ativos quando
+//! foi gravado. `render` executa todos os comandos pendentes num único render
+//! pass por etapa.
 
 use std::collections::HashMap;
+use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
-const DRAW_BYTES: u64 = 112;
-const FRAME_BYTES: u64 = 192;
+const DRAW_BYTES: u64 = 128;
+const FRAME_BYTES: u64 = 224;
 const INITIAL_SLOTS: u64 = 256;
 /// Textura 0 é branca 1x1: usada quando o comando não tem textura.
 const WHITE_TEXTURE_ID: u32 = 0;
@@ -17,6 +19,14 @@ const WHITE_TEXTURE_ID: u32 = 0;
 pub const LIST_MARK: u32 = u32::MAX;
 /// Marca em `index_buffer` um desenho de céu (FSkyVertex, stride 36).
 pub const SKY_MARK: u32 = u32::MAX - 1;
+/// Marca em `index_buffer` uma limpeza de profundidade/stencil. `index_offset` guarda os alvos:
+/// bit 0 = profundidade (para 1.0), bit 1 = stencil (para 0).
+pub const CLEAR_MARK: u32 = u32::MAX - 2;
+
+/// Blend padrão (alpha), empacotado: src = SrcAlpha (2), dst = OneMinusSrcAlpha (3), op = Add (1).
+/// Formato do `blend` de RenderState3D: bits 0..8 = fator de origem, 8..16 = fator de destino,
+/// 16..24 = operação. Os índices de fator seguem a tabela blendstyles do GL (ver `blend_factor`).
+pub const DEFAULT_BLEND: u32 = 2 | (3 << 8) | (1 << 16);
 
 /// sizeof(F2DDrawer::TwoDVertex): x, y, z (12) + u, v (8) + PalEntry (4).
 #[allow(dead_code)]
@@ -66,6 +76,37 @@ const ADDITIVE_BLEND: wgpu::BlendState = wgpu::BlendState {
         operation: wgpu::BlendOperation::Add,
     },
 };
+
+/// Fator de blend a partir do índice da tabela blendstyles do GL (gl_renderstate.cpp).
+fn blend_factor(index: u32) -> wgpu::BlendFactor {
+    match index {
+        1 => wgpu::BlendFactor::One,
+        2 => wgpu::BlendFactor::SrcAlpha,
+        3 => wgpu::BlendFactor::OneMinusSrcAlpha,
+        4 => wgpu::BlendFactor::Src,
+        5 => wgpu::BlendFactor::OneMinusSrc,
+        6 => wgpu::BlendFactor::Dst,
+        7 => wgpu::BlendFactor::OneMinusDst,
+        8 => wgpu::BlendFactor::DstAlpha,
+        9 => wgpu::BlendFactor::OneMinusDstAlpha,
+        _ => wgpu::BlendFactor::Zero,
+    }
+}
+
+/// Estado de blend de um pipeline 3D a partir do valor empacotado em `RenderState3D::blend`.
+/// Igual ao GL: a mesma função de blend vale para cor e alpha (glBlendFunc / glBlendEquation).
+fn blend_state_for(packed: u32) -> wgpu::BlendState {
+    let component = wgpu::BlendComponent {
+        src_factor: blend_factor(packed & 0xff),
+        dst_factor: blend_factor((packed >> 8) & 0xff),
+        operation: match (packed >> 16) & 0xff {
+            2 => wgpu::BlendOperation::Subtract,
+            3 => wgpu::BlendOperation::ReverseSubtract,
+            _ => wgpu::BlendOperation::Add,
+        },
+    };
+    wgpu::BlendState { color: component, alpha: component }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum BufferKind {
@@ -139,6 +180,24 @@ pub struct RenderState3D {
     pub dyn_light: [f32; 3],
     /// Posição da câmera no mundo (uCameraPos).
     pub camera: [f32; 3],
+    /// Teste de stencil ativo. Falso = o stencil não é testado (sempre passa).
+    pub stencil_test: bool,
+    /// Operação no stencil quando o desenho passa: 0 Keep, 1 Incrementa, 2 Decrementa.
+    pub stencil_op: u32,
+    /// Valor de referência do teste de stencil (stencilValue + offs, como no GL).
+    pub stencil_ref: u32,
+    /// Máscara de cor: bits 1 = R, 2 = G, 4 = B, 8 = A. 15 = todas.
+    pub color_mask: u32,
+    /// Profundidade forçada em 1.0 (glDepthRange(1,1)).
+    pub depth_far: bool,
+    /// Faixa de translucidez (uClipSplit): y mínimo e máximo.
+    pub clip_split: [f32; 2],
+    /// Plano de clipe de altura (uClipHeight, uClipHeightDirection). Direção 0 = sem plano.
+    pub clip_height: [f32; 2],
+    /// Linha de clipe de portal de linha e espelho (uClipLine).
+    pub clip_line: [f32; 4],
+    /// Blend do render style (RenderStyle do GL), empacotado. Ver `DEFAULT_BLEND`.
+    pub blend: u32,
     pub next_vertex: i32,
     pub interpolation: f32,
 }
@@ -159,6 +218,15 @@ impl Default for RenderState3D {
             light_index: -1,
             dyn_light: [0.0; 3],
             camera: [0.0; 3],
+            stencil_test: false,
+            stencil_op: 0,
+            stencil_ref: 0,
+            color_mask: 15,
+            depth_far: false,
+            clip_split: [-1000000.0, 1000000.0],
+            clip_height: [0.0, 0.0],
+            clip_line: [-10000000.0, 0.0, 0.0, 0.0],
+            blend: DEFAULT_BLEND,
             next_vertex: -1,
             interpolation: 0.0,
         }
@@ -182,6 +250,27 @@ impl RenderState3D {
             _ => 0,
         }
     }
+
+    /// Modo de stencil da chave de pipeline (ver `PipeKey3D::stencil`).
+    fn stencil_mode(&self) -> u8 {
+        if !self.stencil_test {
+            return 0;
+        }
+        match self.stencil_op {
+            1 => 2,
+            2 => 3,
+            _ => 1,
+        }
+    }
+
+    /// Modo de máscara de cor da chave de pipeline (ver `PipeKey3D::color`).
+    fn color_mode(&self) -> u8 {
+        match self.color_mask & 15 {
+            0 => 0,
+            8 => 2,
+            _ => 1,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -191,13 +280,22 @@ enum Kind3D {
     Model,
     Sky,
     SkyStrip,
+    Clear,
 }
 
+/// Chave de pipeline 3D. Cada combinação gera um pipeline próprio, criado sob demanda.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 struct PipeKey3D {
     kind: Kind3D,
     writes: bool,
     compare: u8,
+    /// 0 = sem teste de stencil; 1 = igual/mantém; 2 = igual/incrementa;
+    /// 3 = igual/decrementa; 4 = sempre/substitui pela referência (limpeza).
+    stencil: u8,
+    /// 0 = nenhuma cor; 1 = tudo; 2 = só alpha.
+    color: u8,
+    /// Blend empacotado (ver `DEFAULT_BLEND`).
+    blend: u32,
 }
 
 fn compare_from_index(index: u8) -> wgpu::CompareFunction {
@@ -245,6 +343,8 @@ pub struct RenderStats {
     pub pipeline_changes: usize,
     pub instances: usize,
     pub buffer_writes: usize,
+    /// Desenhos descartados pelo culling por frustum neste frame.
+    pub culled: usize,
 }
 
 pub struct Renderer2D {
@@ -287,6 +387,9 @@ pub struct Renderer2D {
     commands: Vec<DrawCommand>,
     /// Estado 3D de cada comando pendente (mesmo índice de `commands`).
     command_states: Vec<RenderState3D>,
+    /// Esfera local (centro xyz, raio em w) de cada comando pendente, ou None se não tem bounds.
+    /// Mesmo índice de `commands`.
+    command_bounds: Vec<Option<[f32; 4]>>,
     /// Estado atual, copiado para cada comando ao ser registrado.
     state: RenderState3D,
     /// Padrão de índices de fan compartilhado: triângulo k = [0, k, k+1].
@@ -474,6 +577,7 @@ impl Renderer2D {
             next_id: 1,
             commands: Vec::new(),
             command_states: Vec::new(),
+            command_bounds: Vec::new(),
             state: RenderState3D::default(),
             fan_index: None,
             light_cache: HashMap::new(),
@@ -576,6 +680,36 @@ impl Renderer2D {
     pub fn push_command(&mut self, command: DrawCommand) {
         self.commands.push(command);
         self.command_states.push(self.state);
+        self.command_bounds.push(None);
+    }
+
+    /// Como `push_command`, mas com a esfera do modelo (centro xyz, raio em w), em espaço do modelo.
+    /// O render descarta o desenho se a esfera ficar fora do frustum da câmera.
+    pub fn push_command_bounded(&mut self, command: DrawCommand, local_sphere: [f32; 4]) {
+        self.commands.push(command);
+        self.command_states.push(self.state);
+        self.command_bounds.push(Some(local_sphere));
+    }
+
+    /// Registra uma limpeza de profundidade e/ou stencil no meio do frame (ver `CLEAR_MARK`).
+    pub fn push_clear(&mut self, targets: u32) {
+        self.commands.push(DrawCommand {
+            vertex_buffer: 0,
+            index_buffer: CLEAR_MARK,
+            texture: WHITE_TEXTURE_ID,
+            index_offset: targets,
+            index_count: 3,
+            base_vertex: 0,
+            scissor: None,
+            blend: BlendMode::Alpha,
+            projection: [0.0; 32],
+            is_3d: true,
+            indexed: false,
+            strip: false,
+            model_vertex: false,
+        });
+        self.command_states.push(self.state);
+        self.command_bounds.push(None);
     }
 
     pub fn set_last_model_frame(&mut self, next_vertex: i32, interpolation: f32) {
@@ -595,6 +729,7 @@ impl Renderer2D {
     pub fn clear_commands(&mut self) {
         self.commands.clear();
         self.command_states.clear();
+        self.command_bounds.clear();
     }
 
     pub fn pending_commands(&self) -> usize {
@@ -616,7 +751,7 @@ impl Renderer2D {
         for kind in KINDS {
             for writes in [true, false] {
                 for compare in 0u8..3 {
-                    let key = PipeKey3D { kind, writes, compare };
+                    let key = PipeKey3D { kind, writes, compare, stencil: 0, color: 1, blend: DEFAULT_BLEND };
                     if !self.pipelines_3d.contains_key(&key) {
                         let pipeline = self.build_3d(device, key);
                         self.pipelines_3d.insert(key, pipeline);
@@ -627,34 +762,31 @@ impl Renderer2D {
     }
 
     fn build_3d(&self, device: &wgpu::Device, key: PipeKey3D) -> wgpu::RenderPipeline {
-        let func = compare_from_index(key.compare);
         match key.kind {
             Kind3D::World => make_world_pipeline(
                 device,
                 &self.world_shader,
                 &self.pipeline_layout,
                 self.format,
-                key.writes,
-                func,
+                key,
             ),
             Kind3D::Strip => make_world_strip_pipeline(
                 device,
                 &self.world_shader,
                 &self.pipeline_layout,
                 self.format,
-                key.writes,
-                func,
+                key,
             ),
-            Kind3D::Sky => make_sky_pipeline(device, &self.world_shader, &self.pipeline_layout, self.format, key.writes, func, false),
-            Kind3D::SkyStrip => make_sky_pipeline(device, &self.world_shader, &self.pipeline_layout, self.format, key.writes, func, true),
+            Kind3D::Sky => make_sky_pipeline(device, &self.world_shader, &self.pipeline_layout, self.format, key, false),
+            Kind3D::SkyStrip => make_sky_pipeline(device, &self.world_shader, &self.pipeline_layout, self.format, key, true),
             Kind3D::Model => make_model_pipeline(
                 device,
                 &self.world_shader,
                 &self.pipeline_layout,
                 self.format,
-                key.writes,
-                func,
+                key,
             ),
+            Kind3D::Clear => make_clear_pipeline(device, &self.world_shader, &self.pipeline_layout, self.format, key),
         }
     }
 
@@ -670,7 +802,28 @@ impl Renderer2D {
     ) {
         let mut commands = std::mem::take(&mut self.commands);
         let mut states = std::mem::take(&mut self.command_states);
-        self.last_stats = RenderStats { commands: commands.len(), ..Default::default() };
+        let mut bounds = std::mem::take(&mut self.command_bounds);
+
+        // Culling por frustum: descarta desenhos cuja esfera ficou fora da câmera.
+        // Desenhos sem esfera (mundo, céu, listas, limpezas) sempre passam. A ordem é mantida.
+        let before = commands.len();
+        let visible: Vec<bool> = (0..commands.len())
+            .map(|i| match (bounds.get(i).copied().flatten(), states.get(i)) {
+                (Some(local), Some(state)) => command_visible(&commands[i].projection, &state.model, local),
+                _ => true,
+            })
+            .collect();
+        let mut flags = visible.iter();
+        commands.retain(|_| *flags.next().unwrap_or(&true));
+        let mut flags = visible.iter();
+        states.retain(|_| *flags.next().unwrap_or(&true));
+        let mut flags = visible.iter();
+        bounds.retain(|_| *flags.next().unwrap_or(&true));
+        self.last_stats = RenderStats {
+            commands: commands.len(),
+            culled: before - commands.len(),
+            ..Default::default()
+        };
         let (width, height) = surface_size;
 
         let needed = commands.len() as u64 * self.uniform_stride;
@@ -684,7 +837,7 @@ impl Renderer2D {
                 make_uniform_bind_group(device, &self.uniform_layout, &self.uniform_buffer);
         }
 
-        // Projeção e iluminação global podem variar entre câmeras no mesmo frame.
+        // Projeção, iluminação global e recortes podem variar entre câmeras no mesmo frame.
         let mut frame_slots = Vec::with_capacity(commands.len());
         if !commands.is_empty() {
             let mut frames: HashMap<[u8; FRAME_BYTES as usize], usize> = HashMap::new();
@@ -701,12 +854,20 @@ impl Renderer2D {
                 draw[80..84].copy_from_slice(&st.light_level.to_ne_bytes());
                 draw[84..88].copy_from_slice(&(st.light_index as f32).to_ne_bytes());
                 draw[96..112].copy_from_slice(bytemuck::cast_slice(&st.vertex_color));
+                // flags: x = profundidade em 1.0; y, z = faixa de translucidez.
+                let depth_far = if st.depth_far { 1.0f32 } else { 0.0f32 };
+                draw[112..116].copy_from_slice(&depth_far.to_ne_bytes());
+                draw[116..120].copy_from_slice(&st.clip_split[0].to_ne_bytes());
+                draw[120..124].copy_from_slice(&st.clip_split[1].to_ne_bytes());
                 let mut frame = [0u8; FRAME_BYTES as usize];
                 frame[..128].copy_from_slice(bytemuck::cast_slice(&command.projection));
                 frame[132..136].copy_from_slice(&st.glob_vis.to_ne_bytes());
                 frame[144..148].copy_from_slice(&st.pal_light.to_ne_bytes());
                 frame[160..172].copy_from_slice(bytemuck::cast_slice(&st.dyn_light));
                 frame[176..188].copy_from_slice(bytemuck::cast_slice(&st.camera));
+                frame[192..196].copy_from_slice(&st.clip_height[0].to_ne_bytes());
+                frame[196..200].copy_from_slice(&st.clip_height[1].to_ne_bytes());
+                frame[208..224].copy_from_slice(bytemuck::cast_slice(&st.clip_line));
                 let next = frames.len();
                 frame_slots.push(*frames.entry(frame).or_insert(next));
             }
@@ -769,7 +930,7 @@ impl Renderer2D {
         // Buffer de fan compartilhado: cresce só quando precisa (dobrando a capacidade).
         let max_fan = commands
             .iter()
-            .filter(|c| !c.indexed && !c.strip && c.index_buffer != LIST_MARK)
+            .filter(|c| !c.indexed && !c.strip && c.index_buffer != LIST_MARK && c.index_buffer != CLEAR_MARK)
             .map(|c| c.index_count.saturating_sub(2))
             .max()
             .unwrap_or(0);
@@ -822,10 +983,11 @@ impl Renderer2D {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("UZDoom-RS 2D Pass"),
                 color_attachments: &color_attachments,
+                // Stencil limpo em 0 no início de cada frame; as limpezas no meio do frame são comandos.
                 depth_stencil_attachment: if pass_index == 0 { Some(wgpu::RenderPassDepthStencilAttachment {
                     view: depth_view,
                     depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
-                    stencil_ops: None,
+                    stencil_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0), store: wgpu::StoreOp::Store }),
                 }) } else { None },
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -838,6 +1000,7 @@ impl Renderer2D {
             let mut last_vertex = None;
             let mut last_index = None;
             let mut last_frame = None;
+            let mut last_stencil_ref: Option<u32> = None;
             let mut consumed = 0;
             for (slot, command) in commands.iter().enumerate() {
                 if slot < consumed { continue; }
@@ -845,6 +1008,34 @@ impl Renderer2D {
                 let Some(scissor) = scissor_rect(command.scissor, width, height) else {
                     continue;
                 };
+                if command.index_buffer == CLEAR_MARK {
+                    // Limpeza: triângulo de tela cheia. Não usa vértices nem texturas.
+                    let key = pipe_key_for(command, &states[slot]);
+                    if let Some(pipeline) = pipelines_3d.get(&key) {
+                        pass.set_pipeline(pipeline);
+                        // O layout do pipeline tem os quatro grupos e o wgpu exige todos ligados,
+                        // mesmo que o shader de limpeza não os leia. Usa o uniform deste slot,
+                        // a textura branca, luz vazia e o frame do slot.
+                        pass.set_bind_group(0, &self.uniform_bind_group, &[(slot as u64 * self.uniform_stride) as u32]);
+                        if let Some(white) = find_texture(WHITE_TEXTURE_ID) {
+                            pass.set_bind_group(1, &white.world_bind_group, &[]);
+                        }
+                        pass.set_bind_group(2, &self.dummy_light_group, &[]);
+                        pass.set_bind_group(3, &self.frame_groups[frame_slots[slot]], &[]);
+                        pass.set_stencil_reference(0);
+                        pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+                        pass.draw(0..3, 0..1);
+                        self.last_stats.draws += 1;
+                    }
+                    // O pipeline mudou: o cache de pipeline e de referência de stencil precisa ser refeito.
+                    last_pipeline = None;
+                    last_stencil_ref = Some(0);
+                    // Os grupos 1, 2 e 3 foram trocados: o cache precisa ser refeito no próximo desenho.
+                    last_texture = None;
+                    last_light = None;
+                    last_frame = None;
+                    continue;
+                }
                 let Some(vertices) = find_buffer(command.vertex_buffer) else { continue; };
                 let indices = if command.indexed { find_buffer(command.index_buffer) } else { None };
                 if let Some(ib) = indices {
@@ -882,6 +1073,10 @@ impl Renderer2D {
                     }
                     last_pipeline = Some(pipeline_key);
                     self.last_stats.pipeline_changes += 1;
+                }
+                if command.is_3d && last_stencil_ref != Some(states[slot].stencil_ref) {
+                    pass.set_stencil_reference(states[slot].stencil_ref);
+                    last_stencil_ref = Some(states[slot].stencil_ref);
                 }
                 pass.set_bind_group(0, &self.uniform_bind_group,
                     &[(slot as u64 * self.uniform_stride) as u32]);
@@ -933,6 +1128,7 @@ impl Renderer2D {
                             || c.scissor != command.scissor || c.blend != command.blend
                             || frame_slots[next_slot] != frame_slots[slot]
                             || states[next_slot].light_buffer != light_id
+                            || states[next_slot].stencil_ref != states[slot].stencil_ref
                             || states[next_slot].next_vertex != states[slot].next_vertex
                             || pipe_key_for(c, &states[next_slot]) != pipeline_key.1.unwrap()
                             || self.uniform_staging[next_slot * stride + 64..next_slot * stride + DRAW_BYTES as usize] != *tail {
@@ -958,6 +1154,7 @@ impl Renderer2D {
                             || frame_slots[next] != frame_slots[slot]
                             || (command.model_vertex && states[next].next_vertex != states[slot].next_vertex)
                             || states[next].light_buffer != light_id
+                            || states[next].stencil_ref != states[slot].stencil_ref
                             || (command.is_3d && pipe_key_for(c, &states[next]) != pipeline_key.1.unwrap())
                             || self.uniform_staging[next * stride..next * stride + DRAW_BYTES as usize] != *bytes
                             || (c.index_offset as u64 + c.index_count as u64) * 4 > indices.unwrap().size {
@@ -1006,12 +1203,87 @@ impl Renderer2D {
         // Devolve os Vecs com a capacidade já alocada, para o próximo frame não realocar.
         commands.clear();
         states.clear();
+        bounds.clear();
         self.commands = commands;
         self.command_states = states;
+        self.command_bounds = bounds;
+    }
+}
+
+/// Teste de frustum de uma esfera (centro xyz, raio em w, em espaço do modelo).
+/// `projection` são os 32 floats do comando: projeção e depois view, em colunas.
+/// Usa só os quatro planos laterais, que valem qualquer que seja a convenção de
+/// profundidade. O teste é conservador: sem certeza (NaN, matriz degenerada), o desenho passa.
+fn command_visible(projection: &[f32; 32], model: &[f32; 16], local: [f32; 4]) -> bool {
+    let mut p = [0f32; 16];
+    let mut v = [0f32; 16];
+    p.copy_from_slice(&projection[..16]);
+    v.copy_from_slice(&projection[16..]);
+    let view_projection = Mat4::from_cols_array(&p) * Mat4::from_cols_array(&v);
+    let model = Mat4::from_cols_array(model);
+
+    let center = model.transform_point3(Vec3::new(local[0], local[1], local[2]));
+    let scale = model
+        .x_axis
+        .truncate()
+        .length()
+        .max(model.y_axis.truncate().length())
+        .max(model.z_axis.truncate().length());
+    let radius = local[3] * scale;
+
+    // Planos laterais: -w <= x <= w e -w <= y <= w, em coordenadas do mundo.
+    let row3 = view_projection.row(3);
+    let planes = [
+        row3 + view_projection.row(0),
+        row3 - view_projection.row(0),
+        row3 + view_projection.row(1),
+        row3 - view_projection.row(1),
+    ];
+    for plane in planes {
+        let normal = plane.truncate();
+        let length = normal.length();
+        // `!(x > eps)` também cobre NaN: sem plano confiável, não descarta.
+        if !(length > f32::EPSILON) {
+            continue;
+        }
+        if (normal.dot(center) + plane.w) / length < -radius {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod culling_tests {
+    use super::*;
+
+    fn frustum(view: Mat4) -> [f32; 32] {
+        let proj = Mat4::perspective_rh_gl(70f32.to_radians(), 1.0, 0.1, 100.0);
+        let mut out = [0f32; 32];
+        out[..16].copy_from_slice(&proj.to_cols_array());
+        out[16..].copy_from_slice(&view.to_cols_array());
+        out
+    }
+
+    #[test]
+    fn culls_only_spheres_outside_the_frustum() {
+        let f = frustum(Mat4::IDENTITY);
+        let model = Mat4::IDENTITY.to_cols_array();
+        // À frente, no centro da tela.
+        assert!(command_visible(&f, &model, [0.0, 0.0, -10.0, 1.0]));
+        // Atrás da câmera.
+        assert!(!command_visible(&f, &model, [0.0, 0.0, 10.0, 1.0]));
+        // Fora pela direita.
+        assert!(!command_visible(&f, &model, [100.0, 0.0, -10.0, 1.0]));
+        // Esfera grande que engloba o frustum: não pode ser descartada.
+        assert!(command_visible(&f, &model, [100.0, 0.0, -10.0, 1000.0]));
     }
 }
 
 fn kind_for(command: &DrawCommand) -> Kind3D {
+    if command.index_buffer == CLEAR_MARK {
+        return Kind3D::Clear;
+    }
     if command.index_buffer == SKY_MARK {
         return if command.strip { Kind3D::SkyStrip } else { Kind3D::Sky };
     }
@@ -1026,11 +1298,29 @@ fn kind_for(command: &DrawCommand) -> Kind3D {
     }
 }
 
+/// Chave de pipeline de uma limpeza: profundidade (bit 0) e/ou stencil (bit 1), sem cor.
+fn clear_key(targets: u32) -> PipeKey3D {
+    PipeKey3D {
+        kind: Kind3D::Clear,
+        writes: (targets & 1) != 0,
+        compare: 2,
+        stencil: if (targets & 2) != 0 { 4 } else { 0 },
+        color: 0,
+        blend: DEFAULT_BLEND,
+    }
+}
+
 fn pipe_key_for(command: &DrawCommand, state: &RenderState3D) -> PipeKey3D {
+    if command.index_buffer == CLEAR_MARK {
+        return clear_key(command.index_offset);
+    }
     PipeKey3D {
         kind: kind_for(command),
         writes: state.writes(),
         compare: state.compare_index(),
+        stencil: state.stencil_mode(),
+        color: state.color_mode(),
+        blend: state.blend,
     }
 }
 
@@ -1097,14 +1387,47 @@ fn make_pipeline(
     })
 }
 
-/// Estado de profundidade de um pipeline 3D. Usa sempre Depth24Plus, o mesmo
-/// formato do depth buffer do render pass.
-fn depth_stencil_for(writes: bool, func: wgpu::CompareFunction) -> wgpu::DepthStencilState {
+/// Estado de stencil de um pipeline 3D, por modo (ver `PipeKey3D::stencil`).
+/// Igual ao GL: glStencilFunc(GL_EQUAL, ref, ~0) e glStencilOp(KEEP, KEEP, op).
+fn stencil_for(mode: u8) -> wgpu::StencilState {
+    let (compare, pass_op) = match mode {
+        1 => (wgpu::CompareFunction::Equal, wgpu::StencilOperation::Keep),
+        2 => (wgpu::CompareFunction::Equal, wgpu::StencilOperation::IncrementClamp),
+        3 => (wgpu::CompareFunction::Equal, wgpu::StencilOperation::DecrementClamp),
+        4 => (wgpu::CompareFunction::Always, wgpu::StencilOperation::Replace),
+        _ => return wgpu::StencilState::default(),
+    };
+    let face = wgpu::StencilFaceState {
+        compare,
+        fail_op: wgpu::StencilOperation::Keep,
+        depth_fail_op: wgpu::StencilOperation::Keep,
+        pass_op,
+    };
+    wgpu::StencilState {
+        front: face,
+        back: face,
+        read_mask: 0xff,
+        write_mask: 0xff,
+    }
+}
+
+/// Máscara de escrita de cor de um pipeline 3D (ver `PipeKey3D::color`).
+fn color_write_for(mode: u8) -> wgpu::ColorWrites {
+    match mode {
+        0 => wgpu::ColorWrites::empty(),
+        2 => wgpu::ColorWrites::ALPHA,
+        _ => wgpu::ColorWrites::ALL,
+    }
+}
+
+/// Estado de profundidade e stencil de um pipeline 3D. Usa sempre Depth24PlusStencil8,
+/// o mesmo formato do depth buffer do render pass.
+fn depth_stencil_for(key: PipeKey3D) -> wgpu::DepthStencilState {
     wgpu::DepthStencilState {
-        format: wgpu::TextureFormat::Depth24Plus,
-        depth_write_enabled: Some(writes),
-        depth_compare: Some(func),
-        stencil: wgpu::StencilState::default(),
+        format: wgpu::TextureFormat::Depth24PlusStencil8,
+        depth_write_enabled: Some(key.writes),
+        depth_compare: Some(compare_from_index(key.compare)),
+        stencil: stencil_for(key.stencil),
         bias: wgpu::DepthBiasState::default(),
     }
 }
@@ -1114,8 +1437,7 @@ fn make_model_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    writes: bool,
-    func: wgpu::CompareFunction,
+    key: PipeKey3D,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("UZDoom-RS MD3 Pipeline"),
@@ -1143,12 +1465,12 @@ fn make_model_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(ALPHA_BLEND),
-                write_mask: wgpu::ColorWrites::ALL,
+                blend: Some(blend_state_for(key.blend)),
+                write_mask: color_write_for(key.color),
             })],
         }),
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(depth_stencil_for(writes, func)),
+        depth_stencil: Some(depth_stencil_for(key)),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
@@ -1160,8 +1482,7 @@ fn make_world_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    writes: bool,
-    func: wgpu::CompareFunction,
+    key: PipeKey3D,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("UZDoom-RS 3D Pipeline"), layout: Some(layout),
@@ -1173,9 +1494,9 @@ fn make_world_pipeline(
                     wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 12, shader_location: 1 }] })] },
         fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(ALPHA_BLEND), write_mask: wgpu::ColorWrites::ALL })] }),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend_state_for(key.blend)), write_mask: color_write_for(key.color) })] }),
         primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(depth_stencil_for(writes, func)),
+        depth_stencil: Some(depth_stencil_for(key)),
         multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     })
 }
@@ -1185,8 +1506,7 @@ fn make_world_strip_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    writes: bool,
-    func: wgpu::CompareFunction,
+    key: PipeKey3D,
 ) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("UZDoom-RS 3D Strip Pipeline"), layout: Some(layout),
@@ -1198,9 +1518,9 @@ fn make_world_strip_pipeline(
                     wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 12, shader_location: 1 }] })] },
         fragment: Some(wgpu::FragmentState { module: shader, entry_point: Some("fs_main"),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(ALPHA_BLEND), write_mask: wgpu::ColorWrites::ALL })] }),
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend_state_for(key.blend)), write_mask: color_write_for(key.color) })] }),
         primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, cull_mode: None, ..Default::default() },
-        depth_stencil: Some(depth_stencil_for(writes, func)),
+        depth_stencil: Some(depth_stencil_for(key)),
         multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
     })
 }
@@ -1253,8 +1573,7 @@ fn make_sky_pipeline(
     shader: &wgpu::ShaderModule,
     layout: &wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
-    writes: bool,
-    func: wgpu::CompareFunction,
+    key: PipeKey3D,
     strip: bool,
 ) -> wgpu::RenderPipeline {
     let unclipped = device.features().contains(wgpu::Features::DEPTH_CLIP_CONTROL);
@@ -1277,8 +1596,8 @@ fn make_sky_pipeline(
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(ALPHA_BLEND),
-                write_mask: wgpu::ColorWrites::ALL,
+                blend: Some(blend_state_for(key.blend)),
+                write_mask: color_write_for(key.color),
             })],
         }),
         primitive: wgpu::PrimitiveState {
@@ -1291,7 +1610,43 @@ fn make_sky_pipeline(
             unclipped_depth: unclipped,
             ..Default::default()
         },
-        depth_stencil: Some(depth_stencil_for(writes, func)),
+        depth_stencil: Some(depth_stencil_for(key)),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Pipeline de limpeza: triângulo de tela cheia sem vértices (vs_clear/fs_clear).
+/// Escreve profundidade 1.0 e/ou stencil 0 (modo 4 da chave) e não escreve cor.
+fn make_clear_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    key: PipeKey3D,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("UZDoom-RS 3D Clear Pipeline"),
+        layout: Some(layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_clear"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_clear"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: None,
+                write_mask: color_write_for(key.color),
+            })],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(depth_stencil_for(key)),
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
@@ -1409,7 +1764,7 @@ mod gpu_tests {
         let depth = device.create_texture(&wgpu::TextureDescriptor {
             label: None, size: wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
             mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth24Plus, usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            format: wgpu::TextureFormat::Depth24PlusStencil8, usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[], texture_binding_view_dimension: None,
         });
         let vb = renderer.create_buffer(&device, BufferKind::Vertex, 44 * 6);
