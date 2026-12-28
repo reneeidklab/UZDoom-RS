@@ -172,6 +172,8 @@ extern void R_FreePastViewers ();
 extern void R_ClearPastViewer (AActor *actor);
 
 bool R_ShouldDrawSpriteShadow(AActor *thing);
+bool R_ActorHasShadowExclusion(AActor *thing);
+bool R_TextureHasDefinedBrightmap(FTextureID texture);
 
 int WorldPaused(bool checkLag);
 

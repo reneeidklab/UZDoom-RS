@@ -4,6 +4,7 @@ pub struct Presenter {
     layout: wgpu::BindGroupLayout,
     nearest: wgpu::Sampler,
     linear: wgpu::Sampler,
+    color_settings: wgpu::Buffer,
     format: wgpu::TextureFormat,
 }
 
@@ -27,6 +28,9 @@ impl Presenter {
                         view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None },
                 wgpu::BindGroupLayoutEntry { binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None },
+                wgpu::BindGroupLayoutEntry { binding: 2, visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer { ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false, min_binding_size: None }, count: None },
             ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -34,6 +38,13 @@ impl Presenter {
             source: wgpu::ShaderSource::Wgsl(r#"
                 @group(0) @binding(0) var image: texture_2d<f32>;
                 @group(0) @binding(1) var image_sampler: sampler;
+                struct ColorSettings {
+                    // Inverse gamma, contrast, saturation and black point.
+                    values: vec4<f32>,
+                    // White point and grayscale formula.
+                    extra: vec4<f32>,
+                };
+                @group(0) @binding(2) var<uniform> settings: ColorSettings;
                 struct VertexOut { @builtin(position) position: vec4<f32>, @location(0) uv: vec2<f32> };
                 @vertex fn vs(@builtin(vertex_index) i: u32) -> VertexOut {
                     let uv = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
@@ -43,7 +54,16 @@ impl Presenter {
                     return out;
                 }
                 @fragment fn fs(in: VertexOut) -> @location(0) vec4<f32> {
-                    return textureSample(image, image_sampler, in.uv);
+                    let color = textureSample(image, image_sampler, in.uv);
+                    var value = pow(clamp(color.rgb, vec3<f32>(0.0), vec3<f32>(2.0)), vec3<f32>(2.2));
+                    var weights = vec3<f32>(1.0 / 3.0);
+                    if (settings.extra.y == 2.0) { weights = vec3<f32>(0.2126, 0.7152, 0.0722); }
+                    else if (settings.extra.y == 1.0) { weights = vec3<f32>(0.3, 0.56, 0.14); }
+                    let luminance = dot(value, weights);
+                    value = mix(vec3<f32>(luminance), value, settings.values.z);
+                    value = value * settings.values.y - (settings.values.y - 1.0) * 0.5;
+                    value = value * (settings.extra.x - settings.values.w) + settings.values.w;
+                    return vec4<f32>(pow(max(value, vec3<f32>(0.0)), vec3<f32>(settings.values.x)), color.a);
                 }
             "#.into()),
         });
@@ -64,7 +84,16 @@ impl Presenter {
         let linear = device.create_sampler(&wgpu::SamplerDescriptor {
             mag_filter: wgpu::FilterMode::Linear, min_filter: wgpu::FilterMode::Linear, ..Default::default()
         });
-        Self { pipeline, layout, nearest, linear, format }
+        let color_settings = wgpu::util::DeviceExt::create_buffer_init(device, &wgpu::util::BufferInitDescriptor {
+            label: Some("Presentation color settings"),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            contents: bytemuck::cast_slice(&[1.0f32 / 2.2, 1.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0]),
+        });
+        Self { pipeline, layout, nearest, linear, color_settings, format }
+    }
+
+    pub fn set_color_settings(&self, queue: &wgpu::Queue, values: &[f32; 8]) {
+        queue.write_buffer(&self.color_settings, 0, bytemuck::cast_slice(values));
     }
 
     pub fn target(&self, device: &wgpu::Device, size: (u32, u32)) -> Target {
@@ -87,6 +116,7 @@ impl Presenter {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&color_view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: self.color_settings.as_entire_binding() },
             ],
         });
         let nearest = group(&self.nearest);

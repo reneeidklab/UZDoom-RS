@@ -88,6 +88,18 @@ extern "C" {
 bool uzrs_render_stats(const struct WgpuFfiContext *ctx, struct WgpuRenderStats *out);
 
 /**
+ * Atualiza a correção de cor e o filtro de texturas usados nos próximos frames.
+ */
+void uzrs_wgpu_set_video_settings(struct WgpuFfiContext *ctx,
+                                  float inv_gamma,
+                                  float contrast,
+                                  float saturation,
+                                  float black,
+                                  float white,
+                                  int32_t gray_formula,
+                                  int32_t texture_filter);
+
+/**
  * Copia a última mensagem de erro para `buffer` (terminada em NUL).
  * Retorna o número de bytes escritos, sem contar o NUL.
  */

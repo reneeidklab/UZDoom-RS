@@ -379,6 +379,7 @@ pub struct Renderer2D {
     texture_layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     world_sampler: wgpu::Sampler,
+    texture_filter: i32,
     uniform_buffer: wgpu::Buffer,
     uniform_stride: u64,
     frame_stride: u64,
@@ -602,6 +603,7 @@ impl Renderer2D {
             texture_layout,
             sampler,
             world_sampler,
+            texture_filter: -1,
             uniform_buffer,
             uniform_stride, frame_stride, frame_layout, frame_buffer,
             frame_groups: Vec::new(), frame_capacity,
@@ -710,6 +712,40 @@ impl Renderer2D {
     }
 
     /// Atualiza o estado 3D usado pelos próximos comandos.
+    pub fn set_texture_filter(&mut self, device: &wgpu::Device, filter: i32) {
+        let filter = if (0..=6).contains(&filter) { filter } else { 6 };
+        if filter == self.texture_filter { return; }
+        // Match the seven OpenGL minification, magnification and mip modes.
+        let nearest = wgpu::FilterMode::Nearest;
+        let linear = wgpu::FilterMode::Linear;
+        let (min, mag, mip, lod) = match filter {
+            0 => (nearest, nearest, wgpu::MipmapFilterMode::Nearest, 0.0),
+            1 => (nearest, nearest, wgpu::MipmapFilterMode::Nearest, 32.0),
+            2 => (linear, linear, wgpu::MipmapFilterMode::Nearest, 0.0),
+            3 => (linear, linear, wgpu::MipmapFilterMode::Nearest, 32.0),
+            4 => (linear, linear, wgpu::MipmapFilterMode::Linear, 32.0),
+            5 => (nearest, nearest, wgpu::MipmapFilterMode::Linear, 32.0),
+            _ => (linear, nearest, wgpu::MipmapFilterMode::Linear, 32.0),
+        };
+        self.world_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("World texture sampler"), min_filter: min, mag_filter: mag,
+            mipmap_filter: mip, lod_max_clamp: lod,
+            address_mode_u: wgpu::AddressMode::Repeat, address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat, ..Default::default()
+        });
+        for texture in self.textures.values_mut().chain(self.retired_textures.values_mut()) {
+            let view = texture._texture.create_view(&Default::default());
+            texture.world_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("World texture group"), layout: &self.texture_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.world_sampler) },
+                ],
+            });
+        }
+        self.texture_filter = filter;
+    }
+
     pub fn set_render_state(&mut self, state: RenderState3D) {
         self.state = RenderState3D {
             // Limiar inválido (NaN ou fora de 0..1) descartaria todo o 3D: usa o padrão.
@@ -1847,6 +1883,9 @@ mod gpu_tests {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut renderer = Renderer2D::new(&device, &queue, format);
+        for filter in 0..=6 {
+            renderer.set_texture_filter(&device, filter);
+        }
         renderer.warm_pipelines(&device);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: None, size: wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
@@ -1887,6 +1926,7 @@ mod gpu_tests {
             wgpu::Color::BLACK, &depth.create_view(&Default::default()));
         assert_eq!(renderer.last_stats.draws, 1);
         let presenter = crate::present::Presenter::new(&device, format);
+        presenter.set_color_settings(&queue, &[1.0 / 2.2, 1.2, 1.0, 0.0, 1.1, 2.0, 0.0, 0.0]);
         let scaled = presenter.target(&device, (8, 8));
         presenter.present(&device, &queue, &scaled, &target.create_view(&Default::default()), [0, 0, 16, 16], true);
         let error = pollster::block_on(scope.pop());

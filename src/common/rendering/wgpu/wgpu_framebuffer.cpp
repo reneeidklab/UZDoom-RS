@@ -25,6 +25,8 @@
 #include "hw_lightbuffer.h"
 #include "hw_bonebuffer.h"
 #include "hw_viewpointbuffer.h"
+#include "hw_cvars.h"
+#include "hwrenderer/postprocessing/hw_postprocess_cvars.h"
 #include "printf.h"
 
 CVAR(Bool, r_wgpu_debug, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
@@ -137,6 +139,11 @@ void WgpuRenderDevice::Update()
 	const auto& box = mOutputLetterbox;
 	uzrs_wgpu_set_render_size(mContext, (uint32_t)GetWidth(), (uint32_t)GetHeight(),
 		box.left, box.top, (uint32_t)max(0, box.width), (uint32_t)max(0, box.height), ViewportLinearScale());
+	// Use the same color controls and limits as the OpenGL present shader.
+	uzrs_wgpu_set_video_settings(mContext, 1.f / clamp<float>(vid_gamma, 0.1f, 4.f),
+		clamp<float>(vid_contrast, 0.1f, 3.f), clamp<float>(vid_saturation, -15.f, 15.f),
+		clamp<float>(vid_i_blackpoint, 0.f, 1.f), clamp<float>(vid_i_whitepoint, 0.f, 5.f),
+		int(gl_satformula), int(gl_texture_filter));
 
 	// A engine só monta a lista 2D em twod e chama Update(). Quem desenha é o
 	// backend: o GL faz isso no Flush(). Então executamos o Draw2D aqui.

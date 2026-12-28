@@ -54,6 +54,9 @@
 #include "v_video.h"
 #include "vm.h"
 #include "a_dynlight.h"
+#include "r_data/sprites.h"
+#include "texturemanager.h"
+#include "gametexture.h"
 
 const float MY_SQRT2    = float(1.41421356237309504880); // sqrt(2)
 // EXTERNAL DATA DECLARATIONS ----------------------------------------------
@@ -1330,6 +1333,40 @@ CUSTOM_CVAR(Float, maxviewpitch, 90.f, CVAR_ARCHIVE | CVAR_SERVERINFO)
 //
 //==========================================================================
 
+bool R_TextureHasDefinedBrightmap(FTextureID texture)
+{
+	if (!texture.isValid()) return false;
+	auto *tex = TexMan.GetGameTexture(texture, true);
+	return tex && tex->HasDefinedBrightmap();
+}
+
+bool R_ActorHasShadowExclusion(AActor *thing)
+{
+	if (!thing) return false;
+	// Check definitions as well as active lights so disabling dynamic lighting
+	// does not make a light-emitting actor start casting a shadow.
+	if (thing->UserLights.Size() || (thing->state && thing->state->Light > 0))
+		return true;
+	for (auto *association : thing->GetInfo()->LightAssociations)
+		if (association->Sprite() == thing->sprite &&
+			(association->Frame() == -1 || association->Frame() == thing->frame))
+			return true;
+	for (auto *light : thing->AttachedLights)
+		if (light && light->IsActive()) return true;
+
+	if (thing->picnum.isValid())
+		return R_TextureHasDefinedBrightmap(thing->picnum);
+	if (thing->sprite < 0 || (unsigned)thing->sprite >= sprites.Size())
+		return false;
+	const auto &sprite = sprites[thing->sprite];
+	if (thing->frame >= sprite.numframes) return false;
+	const auto &frame = SpriteFrames[sprite.spriteframes + thing->frame];
+	// Check every rotation to keep the result independent of the camera.
+	for (const auto &texture : frame.Texture)
+		if (R_TextureHasDefinedBrightmap(texture)) return true;
+	return false;
+}
+
 bool R_ShouldDrawSpriteShadow(AActor *thing)
 {
 	int rf = thing->renderflags;
@@ -1353,6 +1390,7 @@ bool R_ShouldDrawSpriteShadow(AActor *thing)
 
 	if (doit)
 	{
+		if (R_ActorHasShadowExclusion(thing)) return false;
 		auto rs = thing->RenderStyle;
 		rs.CheckFuzz();
 		// For non-standard render styles, draw no shadows. This will always look weird. However, if the sprite forces shadows, render them anyway.

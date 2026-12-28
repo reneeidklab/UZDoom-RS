@@ -92,6 +92,7 @@ enum EGameTexFlags
 	GTexf_NoTrim = 1024,					// Don't perform trimming on this texture.
 	GTexf_Seen = 2048,						// Set to true when the texture is being used for rendering. Must be cleared manually if the check is needed.
 	GTexf_NoMipmap = 4096,					// Disable mipmapping for this texture
+	GTexf_DefinedBrightmap = 8192,			// Brightmap explicitly assigned by a material definition
 };
 
 struct FMaterialLayers
@@ -182,7 +183,8 @@ public:
 
 	FTexture* GetTexture() { return Base.get(); }
 	int GetSourceLump() const { return Base->GetSourceLump(); }
-	void SetBrightmap(FGameTexture* tex) { Brightmap = tex->GetTexture(); }
+	void SetBrightmap(FGameTexture* tex) { Brightmap = tex->GetTexture(); flags |= GTexf_DefinedBrightmap; }
+	bool HasDefinedBrightmap() const { return (flags & GTexf_DefinedBrightmap) && Brightmap.get() != nullptr; }
 
 	int GetTexelLeftOffset(int adjusted = 0) const { return LeftOffset[adjusted]; }
 	int GetTexelTopOffset(int adjusted = 0) const { return TopOffset[adjusted]; }
@@ -247,7 +249,7 @@ public:
 		// Only update layers that have something defind.
 		if (lay.Glossiness > -1000) Glossiness = lay.Glossiness;
 		if (lay.SpecularLevel > -1000) SpecularLevel = lay.SpecularLevel;
-		if (lay.Brightmap) Brightmap = lay.Brightmap->GetTexture();
+		if (lay.Brightmap) SetBrightmap(lay.Brightmap);
 
 		bool needlayers = (lay.Normal || lay.Specular || lay.Metallic || lay.Roughness || lay.AmbientOcclusion);
 		for (int i = 0; i < MAX_CUSTOM_HW_SHADER_TEXTURES && !needlayers; i++)
@@ -293,7 +295,7 @@ public:
 	void SetFullbright() { flags |= GTexf_RenderFullbright;  }
 	void SetDisableFullbright(bool on) { if (on) flags |= GTexf_DisableFullbrightSprites; else flags &= ~GTexf_DisableFullbrightSprites; }
 	void SetGlowing(PalEntry color) { flags = (flags & ~GTexf_AutoGlowing) | GTexf_Glowing; GlowColor = color; }
-	void SetDisableBrightmap() { flags |= GTexf_BrightmapChecked; Brightmap = nullptr; }
+	void SetDisableBrightmap() { flags |= GTexf_BrightmapChecked; flags &= ~GTexf_DefinedBrightmap; Brightmap = nullptr; }
 
 	bool isNoMipmap() const { return !!(flags & GTexf_NoMipmap); }
 	void SetNoMipmap(bool set) { if (set) flags |= GTexf_NoMipmap; else flags &= ~GTexf_NoMipmap; }

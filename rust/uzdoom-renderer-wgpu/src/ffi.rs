@@ -32,6 +32,7 @@ pub struct WgpuFfiContext {
     target: crate::present::Target,
     output_rect: [u32; 4],
     linear_scale: bool,
+    color_settings: [f32; 8],
     md3: HashMap<u32, Md3Runtime>,
     next_md3: u32,
 }
@@ -167,6 +168,7 @@ impl WgpuFfiContext {
             presenter, target,
             output_rect: [0, 0, width.max(1), height.max(1)],
             linear_scale: false,
+            color_settings: [1.0 / 2.2, 1.0, 1.0, 0.0, 1.0, 2.0, 0.0, 0.0],
             md3: HashMap::new(), next_md3: 1,
         })
     }
@@ -207,15 +209,24 @@ impl WgpuFfiContext {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let window_size = (self.config.width, self.config.height);
-        if self.target.size == window_size && self.output_rect == [0, 0, window_size.0, window_size.1] {
-            self.renderer.render(&self.device, &self.queue, &view, window_size, clear, &self.target.depth);
-        } else {
-            self.renderer.render(&self.device, &self.queue, &self.target.color, self.target.size, clear, &self.target.depth);
-            self.presenter.present(&self.device, &self.queue, &self.target, &view, self.output_rect, self.linear_scale);
-        }
+        self.renderer.render(&self.device, &self.queue, &self.target.color, self.target.size, clear, &self.target.depth);
+        self.presenter.present(&self.device, &self.queue, &self.target, &view, self.output_rect, self.linear_scale);
         self.queue.present(frame);
     }
+}
+
+/// Atualiza a correção de cor e o filtro de texturas usados nos próximos frames.
+#[unsafe(no_mangle)]
+pub extern "C" fn uzrs_wgpu_set_video_settings(ctx: *mut WgpuFfiContext, inv_gamma: f32,
+    contrast: f32, saturation: f32, black: f32, white: f32, gray_formula: i32, texture_filter: i32) {
+    guard(|| if let Some(c) = unsafe { ctx.as_mut() } {
+        let values = [inv_gamma, contrast, saturation, black, white, gray_formula as f32, 0.0, 0.0];
+        if values != c.color_settings {
+            c.presenter.set_color_settings(&c.queue, &values);
+            c.color_settings = values;
+        }
+        c.renderer.set_texture_filter(&c.device, texture_filter);
+    });
 }
 
 fn projection32(p: *const f32) -> Option<[f32;32]> { if p.is_null(){return None} let mut a=[0.0;32]; unsafe{std::ptr::copy_nonoverlapping(p,a.as_mut_ptr(),32)} Some(a) }

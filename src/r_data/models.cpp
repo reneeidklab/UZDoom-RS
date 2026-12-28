@@ -47,7 +47,7 @@
 #endif
 
 CVAR(Bool, gl_interpolate_model_frames, true, CVAR_ARCHIVE)
-CVAR(Bool, models_shadows, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+CVAR(Bool, models_shadows, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Float, models_shadows_yaw, 0.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Float, models_shadows_pitch, 60.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 float ModelShadowPassAlpha = MODEL_SHADOW_ALPHA;
@@ -59,71 +59,40 @@ extern TDeletingArray<FVoxelDef *> VoxelDefs;
 
 void RenderFrameModels(FModelRenderer* renderer, FLevelLocals* Level, const FSpriteModelFrame *smf, const FState* curState, int curTics, double tic, FTranslationID translation, AActor* actor);
 
-// Planar projection along the direction dir onto the plane y = planeY (Y is the vertical axis in GL world space).
-// dir points from the light to the object and must go downwards (dir.Y < 0).
-static VSMatrix ShadowProjectionMatrix(const DVector3 &dir, float planeY)
+// Plane in GL coordinates, with a small vertical offset to avoid depth fighting.
+struct ModelShadowPlane
 {
-	const double lx = dir.X;
-	const double ly = dir.Y;
-	const double lz = dir.Z;
-	const float a = float(lx / ly);
-	const float b = float(lz / ly);
-	const float c = planeY;
-	const float e = MODEL_SHADOW_FLATTEN;
-	// x' = x - a*(y - c), z' = z - b*(y - c), y' = c (with a tiny y term so the matrix stays invertible).
-	// Column-major, the layout used by VSMatrix::mMatrix.
-	alignas(16) const float m[16] = {
-		1.f, 0.f, 0.f, 0.f,
-		-a, e, -b, 0.f,
-		0.f, 0.f, 1.f, 0.f,
-		a * c, c * (1.f - e), b * c, 1.f
-	};
+	double p[4];
+};
+
+static ModelShadowPlane ModelReceiverPlane(const AActor *actor)
+{
+	const auto *sector = actor->floorsector;
+	if (sector && fabs(sector->floorplane.ZatPoint(actor->Pos()) - actor->floorz) < 0.1)
+	{
+		const auto &n = sector->floorplane.Normal();
+		return {{ n.X, n.Z, n.Y, sector->floorplane.fD() - n.Z * MODEL_SHADOW_LIFT }};
+	}
+	// Three-dimensional floors and other support surfaces may differ from the sector floor.
+	return {{ 0.0, 1.0, 0.0, -actor->floorz - MODEL_SHADOW_LIFT }};
+}
+
+// Project onto P along a direction (w=0) or from a point light (w=1).
+// A tiny identity component keeps the transform invertible for normal handling.
+static VSMatrix ShadowProjectionMatrix(const ModelShadowPlane &plane, const DVector3 &source, bool point)
+{
+	const double l[4] = { source.X, source.Y, source.Z, point ? 1.0 : 0.0 };
+	double dot = 0.0;
+	for (int i = 0; i < 4; ++i)
+		dot += plane.p[i] * l[i];
+	alignas(16) float m[16];
+	for (int col = 0; col < 4; ++col)
+		for (int row = 0; row < 4; ++row)
+			m[col * 4 + row] = float(((row == col ? dot : 0.0) -
+				(1.0 - MODEL_SHADOW_FLATTEN) * l[row] * plane.p[col]) / dot);
 	VSMatrix result;
 	result.loadMatrix(m);
 	return result;
-}
-
-// Distinct floor heights of the level, sorted. Cached per tic, since lifts move floors.
-static std::vector<double> sShadowFloorHeights;
-static const FLevelLocals *sShadowLevel = nullptr;
-static int sShadowTic = -1;
-// Shadow planes per model: at most this many floors, the highest ones below the actor.
-static const size_t ModelShadowMaxPlanes = 4;
-
-static void UpdateShadowFloorHeights(FLevelLocals *Level)
-{
-	if (Level == sShadowLevel && Level->maptime == sShadowTic)
-		return;
-	sShadowFloorHeights.clear();
-	for (auto &sec : Level->sectors)
-		sShadowFloorHeights.push_back(sec.CenterFloor());
-	std::sort(sShadowFloorHeights.begin(), sShadowFloorHeights.end());
-	// Merge heights within one map unit, so each floor level gives a single plane.
-	sShadowFloorHeights.erase(std::unique(sShadowFloorHeights.begin(), sShadowFloorHeights.end(),
-		[](double a, double b) { return b - a < 1.0; }), sShadowFloorHeights.end());
-	sShadowLevel = Level;
-	sShadowTic = Level->maptime;
-}
-
-// Planes the shadow of an actor is projected onto: the highest floors at or below it.
-// Each plane is only visible on the floor at its own height, because the depth test is kept on.
-static void ModelShadowPlanes(FLevelLocals *Level, double actorZ, double fallback, std::vector<double> &out)
-{
-	out.clear();
-	if (Level == nullptr || Level->sectors.Size() == 0)
-	{
-		out.push_back(fallback);
-		return;
-	}
-	UpdateShadowFloorHeights(Level);
-	const auto &h = sShadowFloorHeights;
-	for (size_t i = h.size(); i-- > 0 && out.size() < ModelShadowMaxPlanes; )
-	{
-		if (h[i] <= actorZ)
-			out.push_back(h[i]);
-	}
-	if (out.empty())
-		out.push_back(h.empty() ? fallback : h[0]);
 }
 
 // Bound projected model draws independently of shadow map texture resolution.
@@ -132,24 +101,6 @@ static int ModelShadowSampleCount()
 	if (gl_shadowmap_filter <= 0)
 		return 1;
 	return 2 + 2 * std::min(int(gl_shadowmap_filter), 3);
-}
-
-// Point light shadow: projection from the light position onto the plane y = planeY (GL world, Y up).
-// Projective matrix (M = dot * I - L * P^T, P = (0, 1, 0, -planeY)): the homogeneous divide is done by the shaders.
-static VSMatrix ShadowPointProjectionMatrix(const DVector3 &light, float planeY)
-{
-	const double lx = light.X, ly = light.Y, lz = light.Z, c = planeY;
-	const float dot = float(ly - c);
-	// Column-major, the layout used by VSMatrix::mMatrix.
-	alignas(16) const float m[16] = {
-		dot, 0.f, 0.f, 0.f,
-		float(-lx), float(dot - ly + MODEL_SHADOW_FLATTEN * (1.0 + c)), float(-lz), -1.f,
-		0.f, 0.f, dot, 0.f,
-		float(c * lx), float(c * ly * (1.0 - MODEL_SHADOW_FLATTEN)), float(c * lz), float(dot + c)
-	};
-	VSMatrix result;
-	result.loadMatrix(m);
-	return result;
 }
 
 // Direction of a shadow pass: the centre direction tilted by a Vogel disk offset whose spread follows gl_shadowmap_filter.
@@ -213,7 +164,6 @@ struct ModelShadowInfo
 	DVector3 pos;		// point light position (GL world space)
 	DVector3 dir;		// parallel direction (GL world space, pointing downwards)
 	double dist = 0.0;	// distance from that light to the actor
-	float light[3] = { 0.f, 0.f, 0.f };
 };
 
 // Light position of pass i for a point light: the light jittered in a disk perpendicular to the light->actor axis.
@@ -237,15 +187,13 @@ static DVector3 ModelShadowSampleLight(const ModelShadowInfo &s, int i, int samp
 	return DVector3(s.pos.X + u.X * c + v.X * sn, s.pos.Y + u.Y * c + v.Y * sn, s.pos.Z + u.Z * c + v.Z * sn);
 }
 
-// Shadow source of an actor. Each active dynamic light that reaches the actor fades the shadow (lit);
-// the nearest active light above the actor is the source of the projection. Without any, the CVAR direction is used.
+// Use the nearest active light above the actor, or the configured direction.
 static ModelShadowInfo ComputeModelShadow(FLevelLocals *Level, AActor *actor)
 {
 	ModelShadowInfo info;
 	const DVector3 apos = actor->Pos();
 	FDynamicLight *best = nullptr;
 	double bestDist2 = 1e300;
-	const DVector3 floorpos(apos.X, apos.Y, actor->floorz);
 	if (Level != nullptr)
 	{
 		for (FDynamicLight *l = Level->lights; l != nullptr; l = l->next)
@@ -259,16 +207,11 @@ static ModelShadowInfo ComputeModelShadow(FLevelLocals *Level, AActor *actor)
 			const double r = l->GetRadius();
 			if (r <= 0.0)
 				continue;
-			const double floorDist = (floorpos - l->Pos).Length();
-			if (floorDist < r && !l->IsSpot())
-			{
-				const float strength = float(1.0 - floorDist / r) * float(l->GetLightDefIntensity()) * (l->IsAdditive() ? 0.2f : 1.f);
-				info.light[0] += l->GetRed() / 255.f * strength;
-				info.light[1] += l->GetGreen() / 255.f * strength;
-				info.light[2] += l->GetBlue() / 255.f * strength;
-			}
-			if (dist2 >= r * r || l->Z() <= apos.Z + actor->Height)
-				continue;	// this light is below the actor
+			// A light almost coplanar with the top of a caster produces an
+			// unbounded point projection. Use the directional fallback instead.
+			const double clearance = std::max(8.0, double(actor->Height) * 0.25);
+			if (dist2 >= r * r || l->Z() <= apos.Z + actor->Height + clearance)
+				continue;
 			if (dist2 < bestDist2)
 			{
 				bestDist2 = dist2;
@@ -276,8 +219,6 @@ static ModelShadowInfo ComputeModelShadow(FLevelLocals *Level, AActor *actor)
 			}
 		}
 	}
-	for (float &channel : info.light)
-		channel = std::max(0.f, std::min(channel, 0.8f));
 	if (best != nullptr)
 	{
 		info.point = true;
@@ -299,14 +240,62 @@ static double ModelShadowSampleWeight(int i, int samples)
 {
 	if (samples <= 1)
 		return 1.0;
-	auto raw = [samples](int k) {
-		const double r2 = (k + 0.5) / samples;
-		return exp(-2.0 * r2);
-	};
-	double sum = 0.0;
-	for (int k = 0; k < samples; k++)
-		sum += raw(k);
-	return raw(i) / sum;
+	static const auto weights = [] {
+		struct Table { double value[9][8] = {}; } table;
+		for (int n = 2; n <= 8; ++n)
+		{
+			double sum = 0.0;
+			for (int k = 0; k < n; ++k)
+				sum += table.value[n][k] = exp(-2.0 * (k + 0.5) / n);
+			for (int k = 0; k < n; ++k)
+				table.value[n][k] /= sum;
+		}
+		return table;
+	}();
+	return weights.value[samples][i];
+}
+
+// Resolve the same skin overrides used by the model draw, including surface skins.
+static bool ModelHasDefinedBrightmap(const FSpriteModelFrame *smf, DActorModelData *data)
+{
+	const unsigned count = data ? std::max(unsigned(smf->modelsAmount), data->models.Size()) : smf->modelsAmount;
+	for (unsigned i = 0; i < count; ++i)
+	{
+		FTextureID skin;
+		skin.SetNull();
+		if (i < smf->skinIDs.Size()) skin = smf->skinIDs[i];
+		if (data && i < data->skinIDs.Size() && data->skinIDs[i].isValid())
+			skin = data->skinIDs[i];
+		if (R_TextureHasDefinedBrightmap(skin)) return true;
+
+		for (unsigned surface = 0; surface < MD3_MAX_SURFACES; ++surface)
+		{
+			FTextureID surfaceSkin;
+			surfaceSkin.SetNull();
+			const unsigned index = i * MD3_MAX_SURFACES + surface;
+			if (index < smf->surfaceskinIDs.Size()) surfaceSkin = smf->surfaceskinIDs[index];
+			if (data && i < data->models.Size() && surface < data->models[i].surfaceSkinIDs.Size() &&
+				data->models[i].surfaceSkinIDs[surface].isValid())
+				surfaceSkin = data->models[i].surfaceSkinIDs[surface];
+			if (R_TextureHasDefinedBrightmap(surfaceSkin)) return true;
+		}
+	}
+	return false;
+}
+
+// Only project models close to their support floor. Hanging and floating
+// decorations can have a floorz far below their visible geometry.
+static bool ModelCanProjectToFloor(const AActor *actor, const FSpriteModelFrame *smf)
+{
+	if (actor->flags & MF_SPAWNCEILING)
+		return false;
+
+	const double bottom = actor->Z() + smf->zoffset;
+	const double floor = actor->floorz;
+	const double top = bottom + std::max(0.0, double(actor->Height));
+	if (bottom < floor - 16.0 || bottom > floor + 16.0)
+		return false;
+	return actor->ceilingz - top > 8.0;
 }
 
 void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteModelFrame *smf, AActor *actor, double ticFrac)
@@ -324,7 +313,8 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 	float scaleFactorZ = scale.Y * smf->zscale;
 	float orientation = scaleFactorX * scaleFactorY * scaleFactorZ;
 
-	if (models_shadows && !(smf_flags & MDL_DONTCASTSHADOW))
+	if (models_shadows && !(smf_flags & MDL_DONTCASTSHADOW) && ModelCanProjectToFloor(actor, smf) &&
+		!R_ActorHasShadowExclusion(actor) && !ModelHasDefinedBrightmap(smf, actor->modelData.ForceGet()))
 	{
 		const ModelShadowInfo shadow = ComputeModelShadow(actor->Level, actor);
 		const DVector3 actorGL(actor->X(), actor->Z(), actor->Y());
@@ -332,15 +322,11 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 		// Shadow pass: the model flattened onto the floor, drawn before the model itself.
 		const int shadowFlags = smf_flags | MDL_SHADOWPASS | MDL_DONTCULLBACKFACES;
 		const int samples = ModelShadowSampleCount();
-		float illumination = std::max(shadow.light[0], std::max(shadow.light[1], shadow.light[2])) / 0.8f;
-		illumination = illumination * illumination * (3.f - 2.f * illumination);
 		float passAlpha[8];
 		for (int i = 0; i < samples; ++i)
-			passAlpha[i] = 1.f - powf(1.f - MODEL_SHADOW_ALPHA * (1.f - illumination), float(ModelShadowSampleWeight(i, samples)));
+			passAlpha[i] = 1.f - powf(1.f - MODEL_SHADOW_ALPHA, float(ModelShadowSampleWeight(i, samples)));
 		// Per-pass alpha comes from the weight of each pass, set inside the loop.
-		std::vector<double> planes;
-		ModelShadowPlanes(actor->Level, actor->Z(), actor->floorz, planes);
-		for (double planeZ : planes)
+		const ModelShadowPlane plane = ModelReceiverPlane(actor);
 		for (int i = 0; i < samples; i++)
 		{
 			// Keep opacity stable as lights change the shadow color.
@@ -349,13 +335,16 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 			if (shadow.point)
 			{
 				const DVector3 lightGL = ModelShadowSampleLight(shadow, i, samples, actorGL);
-				if (lightGL.Y <= planeZ + MODEL_SHADOW_LIFT)
+				if (plane.p[0] * lightGL.X + plane.p[1] * lightGL.Y + plane.p[2] * lightGL.Z + plane.p[3] <= 0.01)
 					continue;	// the light is below this plane: no shadow here
-				shadowMatrix = ShadowPointProjectionMatrix(lightGL, float(planeZ) + MODEL_SHADOW_LIFT);
+				shadowMatrix = ShadowProjectionMatrix(plane, lightGL, true);
 			}
 			else
 			{
-				shadowMatrix = ShadowProjectionMatrix(ModelShadowSampleDir(shadow.dir, i, samples), float(planeZ) + MODEL_SHADOW_LIFT);
+				const DVector3 dir = ModelShadowSampleDir(shadow.dir, i, samples);
+				if (plane.p[0] * dir.X + plane.p[1] * dir.Y + plane.p[2] * dir.Z >= -0.0001)
+					continue;
+				shadowMatrix = ShadowProjectionMatrix(plane, dir, false);
 			}
 			shadowMatrix.multMatrix(objectToWorldMatrix);
 			renderer->BeginDrawModel(actor->RenderStyle, shadowFlags, shadowMatrix, orientation < 0);
