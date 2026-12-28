@@ -132,7 +132,7 @@ static int ModelShadowSampleCount()
 	if (gl_shadowmap_filter <= 0)
 		return 1;
 	int n = gl_shadowmap_quality / 512;
-	if (n < 1) n = 1;
+	if (n < 8) n = 8;
 	if (n > 16) n = 16;
 	return n;
 }
@@ -161,6 +161,22 @@ static void ModelShadowSampleDirection(int i, int samples, double &yaw, double &
 	if (pitch > 85.0) pitch = 85.0;
 }
 
+// Normalised weight of pass i (Gaussian in the Vogel disk radius, heavier at the centre of the light direction).
+// The weights sum to 1, so with per-pass alpha = 1 - (1 - A)^w the stacked passes give exactly A.
+static double ModelShadowSampleWeight(int i, int samples)
+{
+	if (samples <= 1)
+		return 1.0;
+	auto raw = [samples](int k) {
+		const double r2 = (k + 0.5) / samples;
+		return exp(-2.0 * r2);
+	};
+	double sum = 0.0;
+	for (int k = 0; k < samples; k++)
+		sum += raw(k);
+	return raw(i) / sum;
+}
+
 void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteModelFrame *smf, AActor *actor, double ticFrac)
 {
 	int smf_flags = smf->getFlags(actor->modelData);
@@ -181,8 +197,7 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 		// Shadow pass: the model flattened onto the floor, drawn before the model itself.
 		const int shadowFlags = smf_flags | MDL_SHADOWPASS | MDL_DONTCULLBACKFACES;
 		const int samples = ModelShadowSampleCount();
-		// N stacked translucent passes add up to MODEL_SHADOW_ALPHA.
-		ModelShadowPassAlpha = 1.f - powf(1.f - MODEL_SHADOW_ALPHA, 1.f / samples);
+		// Per-pass alpha comes from the weight of each pass, set inside the loop.
 		std::vector<double> planes;
 		ModelShadowPlanes(actor->Level, actor->Z(), actor->floorz, planes);
 		for (double planeZ : planes)
@@ -190,6 +205,7 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 		{
 			double yaw, pitch;
 			ModelShadowSampleDirection(i, samples, yaw, pitch);
+			ModelShadowPassAlpha = 1.f - powf(1.f - MODEL_SHADOW_ALPHA, float(ModelShadowSampleWeight(i, samples)));
 			VSMatrix shadowMatrix = ShadowProjectionMatrix(yaw, pitch, float(planeZ) + MODEL_SHADOW_LIFT);
 			shadowMatrix.multMatrix(objectToWorldMatrix);
 			renderer->BeginDrawModel(actor->RenderStyle, shadowFlags, shadowMatrix, orientation < 0);
