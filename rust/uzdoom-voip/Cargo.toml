@@ -1,0 +1,9 @@
+[package]
+name = "uzdoom-rs-voip"
+version = "0.1.0"
+edition = "2021"
+
+# Somente std: sem dependências externas para o codec e o jitter buffer.
+[lib]
+name = "uzdoom_rs_voip"
+crate-type = ["staticlib", "rlib"]

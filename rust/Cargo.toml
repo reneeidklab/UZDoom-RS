@@ -5,6 +5,7 @@ members = [
     "uzdoom-core",
     "uzdoom-renderer",
     "uzdoom-renderer-wgpu",
+    "uzdoom-voip",
 ]
 
 [workspace.dependencies]

@@ -33,6 +33,7 @@
 #include "m_argv.h"
 #include "oalsound.h"
 #include "printf.h"
+#include "../../../voip/uzdoom_voip.h"
 
 EXTERN_CVAR (Float, snd_sfxvolume)
 EXTERN_CVAR(Float, snd_musicvolume)
@@ -281,6 +282,9 @@ void I_InitSound ()
 
 void I_CloseSound ()
 {
+	// Encerra a voz antes de apagar o GSnd: o stream de voz depende do renderer.
+	UZDoomVoip::Shutdown();
+
 	// Free all loaded samples. Beware that the sound engine may already have been deleted.
 	if (soundEngine) soundEngine->UnloadAllSounds();
 

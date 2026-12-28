@@ -38,6 +38,58 @@ FModule OpenALModule{"OpenAL"};
 
 #include "oalload.h"
 
+// Ponte de captura de microfone usada por src/voip/uzdoom_voip.cpp.
+// Fica neste arquivo porque, com DYN_OPENAL, as funcoes alc* so existem
+// aqui (via oalload.h). O modulo VoIP nao inclui headers do OpenAL.
+void* UZDoomVoipCaptureOpen(const char* deviceName, uint32_t sampleRate, uint32_t bufferSamples)
+{
+#ifndef NO_OPENAL
+	return alcCaptureOpenDevice(deviceName, sampleRate, AL_FORMAT_MONO16, bufferSamples);
+#else
+	return nullptr;
+#endif
+}
+
+void UZDoomVoipCaptureStart(void* device)
+{
+#ifndef NO_OPENAL
+	if (device) alcCaptureStart(static_cast<ALCdevice*>(device));
+#endif
+}
+
+void UZDoomVoipCaptureStop(void* device)
+{
+#ifndef NO_OPENAL
+	if (device) alcCaptureStop(static_cast<ALCdevice*>(device));
+#endif
+}
+
+void UZDoomVoipCaptureClose(void* device)
+{
+#ifndef NO_OPENAL
+	if (device) alcCaptureCloseDevice(static_cast<ALCdevice*>(device));
+#endif
+}
+
+uint32_t UZDoomVoipCaptureAvailable(void* device)
+{
+#ifndef NO_OPENAL
+	if (!device) return 0;
+	ALCint count = 0;
+	alcGetIntegerv(static_cast<ALCdevice*>(device), ALC_CAPTURE_SAMPLES, 1, &count);
+	return count > 0 ? static_cast<uint32_t>(count) : 0u;
+#else
+	return 0;
+#endif
+}
+
+void UZDoomVoipCaptureRead(void* device, int16_t* out, uint32_t count)
+{
+#ifndef NO_OPENAL
+	if (device && out && count) alcCaptureSamples(static_cast<ALCdevice*>(device), out, static_cast<ALCsizei>(count));
+#endif
+}
+
 #ifdef __linux
 // SteamDeck exposes a broken JACK device, which takes precedence over the
 // working pulseaudio backend. JACK is likely to not be wanted, so disabling
@@ -2179,6 +2231,34 @@ void I_BuildALDeviceList(FOptionValues* opt)
 
 			names += strlen(names) + 1;
 		}
+	}
+#endif
+}
+
+void I_BuildALCaptureDeviceList(FOptionValues* opt)
+{
+	opt->mValues.Resize(1);
+	opt->mValues[0].TextValue = "Default";
+	opt->mValues[0].Text = "Default";
+
+#ifndef NO_OPENAL
+	if (!IsOpenALPresent())
+		return;
+
+	const ALCchar* names = alcGetString(NULL, ALC_CAPTURE_DEVICE_SPECIFIER);
+	if (!names)
+	{
+		Printf("Failed to get capture device list: %s\n", alcGetString(NULL, alcGetError(NULL)));
+		return;
+	}
+
+	while (*names)
+	{
+		unsigned int i = opt->mValues.Reserve(1);
+		opt->mValues[i].TextValue = names;
+		opt->mValues[i].Text = names;
+
+		names += strlen(names) + 1;
 	}
 #endif
 }

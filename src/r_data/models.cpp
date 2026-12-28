@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <vector>
 #include "a_dynlight.h"
+#include "p_trace.h"
 
 
 #ifdef _MSC_VER
@@ -238,6 +239,37 @@ static ModelShadowInfo ComputeModelShadow(FLevelLocals *Level, AActor *actor)
 	return info;
 }
 
+// Test in map coordinates. The trace follows sector openings and solid
+// 3D floors, independently of the camera's visible geometry.
+static bool ModelShadowPathBlocked(AActor *actor, const DVector3 &start, const DVector3 &end)
+{
+	const DVector3 delta = end - start;
+	const double length = delta.Length();
+	if (length < 0.01 || !actor->Sector) return false;
+	auto *subsector = actor->Level->PointInRenderSubsector(start);
+	if (!subsector || !subsector->sector) return true;
+	auto *sector = subsector->sector;
+	FTraceResults hit;
+	return Trace(start, sector, delta * (1.0 / length), length, 0, ML_BLOCKEVERYTHING,
+		actor, hit, TRACE_PortalRestrict);
+}
+
+// Reject projections whose centre line crosses solid geometry. Work slightly
+// above the receiver so the floor itself does not count as an obstruction.
+static bool ModelShadowCrossesWall(AActor *actor, const ModelShadowPlane &plane,
+	const DVector3 &source, bool point)
+{
+	const DVector3 top(actor->X(), actor->Z() + actor->Height, actor->Y());
+	const DVector3 dir = point ? top - source : source;
+	const double denom = plane.p[0] * dir.X + plane.p[1] * dir.Y + plane.p[2] * dir.Z;
+	if (fabs(denom) < 1e-6) return true;
+	const double height = plane.p[0] * top.X + plane.p[1] * top.Y + plane.p[2] * top.Z + plane.p[3];
+	const double t = std::max(0.0, -height / denom);
+	const DVector3 start(actor->X(), actor->Y(), actor->floorz + 2.0);
+	const DVector3 end(top.X + dir.X * t, top.Z + dir.Z * t, top.Y + dir.Y * t + 2.0);
+	return ModelShadowPathBlocked(actor, start, end);
+}
+
 // Normalised weight of pass i (Gaussian in the Vogel disk radius, heavier at the centre of the light direction).
 // The weights sum to 1, so with per-pass alpha = 1 - (1 - A)^w the stacked passes give exactly A.
 static double ModelShadowSampleWeight(int i, int samples)
@@ -359,12 +391,20 @@ void RenderModelShadow(FModelRenderer *renderer, float x, float y, float z, FSpr
 			const DVector3 lightGL = ModelShadowSampleLight(shadow, i, samples, actorGL);
 			if (plane.p[0] * lightGL.X + plane.p[1] * lightGL.Y + plane.p[2] * lightGL.Z + plane.p[3] <= 0.01)
 				continue;
+			// A light on the other side of a solid wall cannot cast this shadow.
+			const DVector3 centre(actor->X(), actor->Y(), actor->Z() + actor->Height * 0.5);
+			if (ModelShadowPathBlocked(actor, centre, DVector3(lightGL.X, lightGL.Z, lightGL.Y)))
+				continue;
+			if (ModelShadowCrossesWall(actor, plane, lightGL, true))
+				continue;
 			shadowMatrix = ShadowProjectionMatrix(plane, lightGL, true);
 		}
 		else
 		{
 			const DVector3 dir = ModelShadowSampleDir(shadow.dir, i, samples);
 			if (plane.p[0] * dir.X + plane.p[1] * dir.Y + plane.p[2] * dir.Z >= -0.0001)
+				continue;
+			if (ModelShadowCrossesWall(actor, plane, dir, false))
 				continue;
 			shadowMatrix = ShadowProjectionMatrix(plane, dir, false);
 		}

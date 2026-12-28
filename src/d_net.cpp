@@ -18,6 +18,7 @@
 */
 
 #include "uzdoom_rs.h"
+#include "voip/uzdoom_voip.h"
 
 #include <stddef.h>
 
@@ -592,6 +593,9 @@ static size_t GetNetBufferSize()
 	// TODO: Need a skipper for this.
 	if (type == NCMD_CONNECT)
 		return NetBufferLength;
+	if (type == NCMD_VOICE)
+		return NetBufferLength;
+
 	if (type == NCMD_LATENCY || type == NCMD_LATENCY_ACK)
 		return 2;
 
@@ -715,6 +719,22 @@ static void ClientConnecting(int client)
 	// TODO: Eventually...
 }
 #endif
+
+// Envia um quadro de voz a todos os outros clientes, fora da montagem dos tics.
+void Net_SendVoice(const uint8_t* data, size_t len)
+{
+	if (!netgame || demoplayback || data == nullptr || len == 0 || len + 1 > MAX_MSGLEN)
+		return;
+
+	NetBuffer[0] = NCMD_VOICE;
+	memcpy(&NetBuffer[1], data, len);
+
+	for (auto client : NetworkClients)
+	{
+		if (client != consoleplayer)
+			HSendPacket(client, len + 1);
+	}
+}
 
 static void DisconnectClient(int clientNum)
 {
@@ -920,6 +940,27 @@ static void GetPackets()
 		{
 			clientState.ResendID = NetBuffer[1];
 			clientState.Flags |= CF_RETRANSMIT;
+		}
+
+		if (type == NCMD_VOICE)
+		{
+			// Respeita os mutes do cliente local.
+			if (!(MutedClients & ((uint64_t)1u << clientNum)))
+			{
+				float x = 0.0f, y = 0.0f, z = 0.0f;
+				if (players[clientNum].mo)
+				{
+					const DVector3 pos = players[clientNum].mo->Pos();
+					x = static_cast<float>(pos.X);
+					y = static_cast<float>(pos.Y);
+					z = static_cast<float>(pos.Z);
+				}
+
+				UZDoomVoip::OnRemotePacket(static_cast<uint8_t>(clientNum), &NetBuffer[1],
+					static_cast<uint32_t>(NetBufferLength - 1), x, y, z);
+			}
+
+			continue;
 		}
 
 		const bool validID = NetBuffer[1] == CurrentLobbyID;
@@ -1317,6 +1358,20 @@ static bool Net_UpdateStatus()
 void NetUpdate(int tics)
 {
 	GetPackets();
+
+	// VoIP: atualiza o ouvinte (jogador local) e processa captura/envio de voz.
+	// Fica fora da montagem dos tics, como os pacotes de latência.
+	if (netgame && !demoplayback)
+	{
+		if (const AActor* mo = players[consoleplayer].mo)
+		{
+			const DVector3 pos = mo->Pos();
+			UZDoomVoip::SetListener(static_cast<float>(pos.X), static_cast<float>(pos.Y),
+				static_cast<float>(pos.Z), static_cast<float>(mo->Angles.Yaw.Radians()));
+		}
+
+		UZDoomVoip::Tick();
+	}
 	if (tics <= 0)
 		return;
 

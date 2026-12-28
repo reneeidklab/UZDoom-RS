@@ -13,3 +13,4 @@ r +reload
 
 mouse2 +altattack
 mouse3 +zoom
+v +voicetalk

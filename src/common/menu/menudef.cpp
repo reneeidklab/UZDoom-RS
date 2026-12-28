@@ -60,6 +60,7 @@ PClass *DefaultOptionMenuClass;
 
 void I_BuildALDeviceList(FOptionValues *opt);
 void I_BuildALResamplersList(FOptionValues *opt);
+void I_BuildALCaptureDeviceList(FOptionValues *opt);
 
 
 
@@ -1778,6 +1779,11 @@ void M_CreateMenus()
 	if (opt != nullptr)
 	{
 		I_BuildALDeviceList(*opt);
+	}
+	{
+		FOptionValues **capOpt = OptionValues.CheckKey(FName("ALCaptureDevices", true));
+		if (capOpt != nullptr)
+			I_BuildALCaptureDeviceList(*capOpt);
 	}
 	opt = OptionValues.CheckKey(NAME_Alresamplers);
 	if (opt != nullptr)

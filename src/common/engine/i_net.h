@@ -62,6 +62,7 @@ enum ENetPacketType : uint8_t
 	NCMD_LEVEL_READY,	// After loading a level, guests send this over to the host who then sends it back after all are received
 	NCMD_LATENCY,		// Latency packet, used for measuring RTT.
 	NCMD_LATENCY_ACK,	// A latency packet was just read, so let the sender know.
+	NCMD_VOICE,		// Voice chat frame (payload of uzdoom_voip).
 
 	NCMD_FLAG_START = 1 << 5,	// Packet types cannot reach this number, otherwise they start interfering with the bit flags.
 

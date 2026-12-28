@@ -708,6 +708,21 @@ if(UZDOOM_BUILD_RUST_CORE)
         uzdoom-rs-core
     )
 
+    # VoIP push-to-talk (uzdoom-rs-voip). Gerado pelo mesmo cargo build do workspace.
+    set(RUST_VOIP_LIBRARY
+        "${CMAKE_SOURCE_DIR}/rust/target/release/uzdoom_rs_voip.lib"
+    )
+
+    add_library(uzdoom-rs-voip-lib STATIC IMPORTED GLOBAL)
+
+    set_target_properties(uzdoom-rs-voip-lib PROPERTIES
+        IMPORTED_LOCATION "${RUST_VOIP_LIBRARY}"
+    )
+
+    target_link_libraries(zdoom
+        uzdoom-rs-voip-lib
+    )
+
     if(HAVE_WGPU)
         set(RUST_WGPU_LIBRARY
             "${CMAKE_SOURCE_DIR}/rust/target/release/uzdoom_renderer_wgpu.lib"

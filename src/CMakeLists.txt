@@ -1223,6 +1223,7 @@ endif()
 
 set( GAME_SOURCES
 	uzdoom_rs.cpp
+	voip/uzdoom_voip.cpp
 	${HEADER_FILES}
 	${NOT_COMPILED_SOURCE_FILES}
 	${SYSTEM_SOURCES}

@@ -128,6 +128,9 @@ void NetUpdate(int tics);
 //	to notify of game exit
 void D_QuitNetGame (void);
 
+// Envia um quadro de voz (payload de uzdoom_voip) a todos os outros clientes.
+void Net_SendVoice(const uint8_t* data, size_t len);
+
 //? how many ticks to run?
 void TryRunTics (void);
 
