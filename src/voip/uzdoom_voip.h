@@ -39,4 +39,11 @@ namespace UZDoomVoip
 
     // Estado atual do botão "voicetalk" (bind: +voicetalk / -voicetalk).
     bool IsPushToTalkDown();
+
+    // Volume individual de um jogador remoto (1.0 = 100%, até 3.0 = 300%).
+    void SetSpeakerGain(uint8_t speakerId, float gain);
+    float GetSpeakerGain(uint8_t speakerId);
+
+    // Verdadeiro enquanto o microfone local está capturando (PTT pressionado).
+    bool IsTalking();
 }

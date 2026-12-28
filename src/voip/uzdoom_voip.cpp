@@ -23,6 +23,45 @@
 #include "c_cvars.h"
 #include "d_net.h"
 #include "i_sound.h"
+#include "vm.h"
+
+// Funções nativas chamadas pelo ZScript (classe UZVoip, ver zscript/ui/statusbar/voip.zs).
+static int UZVoipIsTalking()
+{
+    return UZDoomVoip::IsTalking() ? 1 : 0;
+}
+
+static int UZVoipGetGain(int player)
+{
+    return static_cast<int>(UZDoomVoip::GetSpeakerGain(static_cast<uint8_t>(player)) * 100.0f + 0.5f);
+}
+
+static void UZVoipSetGain(int player, int percent)
+{
+    UZDoomVoip::SetSpeakerGain(static_cast<uint8_t>(player), percent / 100.0f);
+}
+
+DEFINE_ACTION_FUNCTION_NATIVE(_StatusBarCore, VoipIsTalking, UZVoipIsTalking)
+{
+    PARAM_PROLOGUE;
+    ACTION_RETURN_BOOL(UZVoipIsTalking());
+}
+
+DEFINE_ACTION_FUNCTION_NATIVE(_StatusBarCore, VoipGetGain, UZVoipGetGain)
+{
+    PARAM_PROLOGUE;
+    PARAM_INT(player);
+    ACTION_RETURN_INT(UZVoipGetGain(player));
+}
+
+DEFINE_ACTION_FUNCTION_NATIVE(_StatusBarCore, VoipSetGain, UZVoipSetGain)
+{
+    PARAM_PROLOGUE;
+    PARAM_INT(player);
+    PARAM_INT(percent);
+    UZVoipSetGain(player, percent);
+    return 0;
+}
 
 // Ponte de captura definida em common/audio/sound/oalsound.cpp.
 // Não incluímos headers do OpenAL aqui: o build usa DYN_OPENAL.
@@ -39,6 +78,38 @@ CVAR(String, voip_device,    "Default", CVAR_ARCHIVE)  // microfone ("Default" =
 CVAR(Float, voip_range,      1200.f, CVAR_ARCHIVE)  // distância de silêncio (unidades do mapa)
 CVAR(Float, voip_fullvolume, 200.f,  CVAR_ARCHIVE)  // até esta distância, volume máximo
 CVAR(Float, voip_volume,     1.0f,   CVAR_ARCHIVE)  // ganho final da voz
+CVAR(Float, voip_vol_1,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_2,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_3,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_4,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_5,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_6,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_7,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_8,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_9,  1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_10, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_11, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_12, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_13, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_14, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_15, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_16, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_17, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_18, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_19, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_20, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_21, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_22, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_23, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_24, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_25, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_26, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_27, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_28, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_29, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_30, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_31, 1.0f, CVAR_ARCHIVE)
+CVAR(Float, voip_vol_32, 1.0f, CVAR_ARCHIVE)
 
 namespace UZDoomVoip
 {
@@ -133,6 +204,36 @@ namespace UZDoomVoip
             Net_SendVoice(data, len);
         }
 
+        // Aplica os volumes do submenu (voip_vol_k) ao mixer. Slot k do menu
+        // corresponde ao jogador de índice k-1 (o id usado pelo motor Rust).
+        void SyncPlayerVolumes()
+        {
+            if (!g_engine)
+                return;
+
+            const float volumes[32] = {
+                static_cast<float>(voip_vol_1),  static_cast<float>(voip_vol_2),
+                static_cast<float>(voip_vol_3),  static_cast<float>(voip_vol_4),
+                static_cast<float>(voip_vol_5),  static_cast<float>(voip_vol_6),
+                static_cast<float>(voip_vol_7),  static_cast<float>(voip_vol_8),
+                static_cast<float>(voip_vol_9),  static_cast<float>(voip_vol_10),
+                static_cast<float>(voip_vol_11), static_cast<float>(voip_vol_12),
+                static_cast<float>(voip_vol_13), static_cast<float>(voip_vol_14),
+                static_cast<float>(voip_vol_15), static_cast<float>(voip_vol_16),
+                static_cast<float>(voip_vol_17), static_cast<float>(voip_vol_18),
+                static_cast<float>(voip_vol_19), static_cast<float>(voip_vol_20),
+                static_cast<float>(voip_vol_21), static_cast<float>(voip_vol_22),
+                static_cast<float>(voip_vol_23), static_cast<float>(voip_vol_24),
+                static_cast<float>(voip_vol_25), static_cast<float>(voip_vol_26),
+                static_cast<float>(voip_vol_27), static_cast<float>(voip_vol_28),
+                static_cast<float>(voip_vol_29), static_cast<float>(voip_vol_30),
+                static_cast<float>(voip_vol_31), static_cast<float>(voip_vol_32),
+            };
+
+            for (uint32_t i = 0; i < 32; ++i)
+                uzrs_voip_set_speaker_gain(g_engine, static_cast<uint8_t>(i), volumes[i]);
+        }
+
         void SendPending()
         {
             uint32_t len = 0;
@@ -209,6 +310,7 @@ namespace UZDoomVoip
             return;
 
         EnsureOutputStream();
+        SyncPlayerVolumes();
 
         const bool talking = voip_enabled && IsPushToTalkDown();
 
@@ -271,6 +373,22 @@ namespace UZDoomVoip
             const float scaled = out[i] * volume;
             out[i] = static_cast<int16_t>(std::clamp(scaled, -32768.0f, 32767.0f));
         }
+    }
+
+    void SetSpeakerGain(uint8_t speakerId, float gain)
+    {
+        if (g_engine)
+            uzrs_voip_set_speaker_gain(g_engine, speakerId, gain);
+    }
+
+    float GetSpeakerGain(uint8_t speakerId)
+    {
+        return g_engine ? uzrs_voip_get_speaker_gain(g_engine, speakerId) : 1.0f;
+    }
+
+    bool IsTalking()
+    {
+        return voip_enabled && g_capture != nullptr && IsPushToTalkDown();
     }
 
     bool IsPushToTalkDown()

@@ -43,6 +43,10 @@ bool uzrs_voip_receive(
 
 void uzrs_voip_remove_speaker(const void* handle, uint8_t speaker_id);
 
+// Ganho por emissor: 1.0 = 100%, faixa 0.0 a 3.0 (0% a 300%).
+void uzrs_voip_set_speaker_gain(const void* handle, uint8_t speaker_id, float gain);
+float uzrs_voip_get_speaker_gain(const void* handle, uint8_t speaker_id);
+
 // Preenche sample_count amostras estéreo intercalado (L, R, L, R...).
 void uzrs_voip_mix_stereo(const void* handle, int16_t* out, uint32_t sample_count);
 

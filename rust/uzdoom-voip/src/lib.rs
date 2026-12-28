@@ -32,6 +32,8 @@ const JITTER_MAX_MS: usize = 200;
 /// Quantos quadros perdidos consecutivos são preenchidos com silêncio.
 const MAX_CONCEALED_FRAMES: u16 = 8;
 const MAX_OUTBOX_PACKETS: usize = 64;
+/// Ganho máximo por emissor (300%).
+const MAX_SPEAKER_GAIN: f32 = 3.0;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -100,11 +102,23 @@ fn encode_packet(seq: u16, pcm: &[i16]) -> Vec<u8> {
 // Estado
 // ---------------------------------------------------------------------------
 
-#[derive(Default)]
+
 struct Speaker {
     jitter: VecDeque<i16>,
     position: [f32; 3],
     last_seq: Option<u16>,
+    gain: f32,
+}
+
+impl Default for Speaker {
+    fn default() -> Self {
+        Self {
+            jitter: VecDeque::new(),
+            position: [0.0; 3],
+            last_seq: None,
+            gain: 1.0,
+        }
+    }
 }
 
 struct State {
@@ -277,6 +291,20 @@ impl VoipEngine {
         true
     }
 
+    pub fn set_speaker_gain(&self, speaker_id: u8, gain: f32) {
+        if let Ok(mut st) = self.inner.lock() {
+            let speaker = st.speakers.entry(speaker_id).or_default();
+            speaker.gain = gain.clamp(0.0, MAX_SPEAKER_GAIN);
+        }
+    }
+
+    pub fn get_speaker_gain(&self, speaker_id: u8) -> f32 {
+        match self.inner.lock() {
+            Ok(st) => st.speakers.get(&speaker_id).map_or(1.0, |s| s.gain),
+            Err(_) => 1.0,
+        }
+    }
+
     pub fn remove_speaker(&self, speaker_id: u8) {
         if let Ok(mut st) = self.inner.lock() {
             st.speakers.remove(&speaker_id);
@@ -302,7 +330,7 @@ impl VoipEngine {
         let mut gains: Vec<(u8, f32, f32)> = Vec::with_capacity(st.speakers.len());
         for (&id, sp) in st.speakers.iter() {
             let (l, r) = st.spatial_gains(&sp.position);
-            gains.push((id, l, r));
+            gains.push((id, l * sp.gain, r * sp.gain));
         }
 
         let frames = out.len() / 2;
@@ -447,6 +475,21 @@ pub extern "C" fn uzrs_voip_mix_stereo(
 }
 
 // ---------------------------------------------------------------------------
+#[no_mangle]
+pub extern "C" fn uzrs_voip_set_speaker_gain(handle: *const c_void, speaker_id: u8, gain: f32) {
+    if let Some(engine) = engine_ref(handle) {
+        engine.set_speaker_gain(speaker_id, gain);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn uzrs_voip_get_speaker_gain(handle: *const c_void, speaker_id: u8) -> f32 {
+    match engine_ref(handle) {
+        Some(engine) => engine.get_speaker_gain(speaker_id),
+        None => 1.0,
+    }
+}
+
 // Testes: cargo test -p uzdoom-rs-voip
 // ---------------------------------------------------------------------------
 

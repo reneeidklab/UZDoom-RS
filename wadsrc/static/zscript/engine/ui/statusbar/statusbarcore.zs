@@ -144,6 +144,10 @@ class StatusBarCore native ui
 	native void DrawString(HUDFont font, String string, Vector2 pos, int flags = 0, int translation = Font.CR_UNTRANSLATED, double Alpha = 1., int wrapwidth = -1, int linespacing = 4, Vector2 scale = (1, 1), int pt = 0, ERenderStyle style = STYLE_Translucent);
 	native double, double, double, double TransformRect(double x, double y, double w, double h, int flags = 0);
 	native void Fill(Color col, double x, double y, double w, double h, int flags = 0);
+	native static bool VoipIsTalking();
+	native static int VoipGetGain(int player);
+	native static void VoipSetGain(int player, int percent);
+
 	native void SetClipRect(double x, double y, double w, double h, int flags = 0);
 
 	native void SetSize(int height, int vwidth, int vheight, int hwidth = -1, int hheight = -1);

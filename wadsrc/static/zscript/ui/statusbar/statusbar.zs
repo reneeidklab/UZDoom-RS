@@ -246,6 +246,8 @@ class BaseStatusBar : StatusBarCore native
 			RefreshBackground();
 		}
 
+		DrawVoipIndicator();
+
 		if (idmypos)
 		{
 			// Draw current coordinates
