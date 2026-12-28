@@ -123,6 +123,9 @@ void BSPWalkCircle(FLevelLocals *Level, float x, float y, float radiusSquared, c
 }
 
 void RenderModel(FModelRenderer* renderer, float x, float y, float z, FSpriteModelFrame* smf, AActor* actor, double ticFrac);
+void RenderModelShadow(FModelRenderer *renderer, float x, float y, float z, FSpriteModelFrame *smf,
+	AActor *actor, double ticFrac, const DVector3 &viewpos);
+double ModelShadowDrawDistance();
 void RenderHUDModel(FModelRenderer* renderer, DPSprite* psp, FVector3 translation, FVector3 rotation, FVector3 rotation_pivot, FSpriteModelFrame *smf, double ticFrac);
 
 struct CalcModelFrameInfo

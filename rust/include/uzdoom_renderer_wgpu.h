@@ -76,6 +76,11 @@ typedef struct WgpuRenderStateC {
    * Id do buffer de ossos na GPU (0 = nenhum).
    */
   uint32_t bone_buffer;
+  uint32_t material_layers[8];
+  uint32_t material_flags;
+  float glossiness;
+  float specular_level;
+  float detail_scale[2];
 } WgpuRenderStateC;
 
 #ifdef __cplusplus

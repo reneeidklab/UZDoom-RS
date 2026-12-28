@@ -92,6 +92,49 @@ void WgpuRenderState::SyncRenderState()
 	s.depth_write = mDepthWrite;
 	s.depth_func = (uint32_t)mDepthFunc;
 	s.alpha_threshold = mAlphaThreshold;
+	// Layer order: normal, metallic, roughness, AO, specular, bright, glow, detail.
+	if (mTextureEnabled && mMaterial.mMaterial && mTextureMode != TM_STENCIL)
+	{
+		auto *mat = mMaterial.mMaterial;
+		const int shader = mat->GetShaderIndex();
+		int next = 1;
+		auto upload = [&](int slot, int layer)
+		{
+			if (layer >= mat->NumLayers()) return false;
+			MaterialLayerInfo *info = nullptr;
+			auto *gpu = static_cast<WgpuHardwareTexture*>(mat->GetLayer(layer, 0, &info));
+			if (!gpu || !info || !info->layerTexture) return false;
+			gpu->EnsureUploaded(info->layerTexture, 0, info->scaleFlags);
+			s.material_layers[slot] = gpu->GetGpuId();
+			return s.material_layers[slot] != 0;
+		};
+		if (shader == SHADER_Specular)
+		{
+			if (upload(0, next++)) s.material_flags |= 1;
+			if (upload(4, next++)) s.material_flags |= 2;
+			s.glossiness = mat->Source()->GetGlossiness();
+			s.specular_level = mat->Source()->GetSpecularLevel();
+		}
+		else if (shader == SHADER_PBR)
+		{
+			if (upload(0, next++)) s.material_flags |= 1;
+			if (upload(1, next++)) s.material_flags |= 4;
+			if (upload(2, next++)) s.material_flags |= 4;
+			if (upload(3, next++)) s.material_flags |= 4;
+		}
+		const int flags = GetTextureModeAndFlags(TM_NORMAL);
+		if ((flags & TEXF_Brightmap) && upload(5, next)) s.material_flags |= 8;
+		++next;
+		if ((flags & TEXF_Detailmap) && upload(7, next))
+		{
+			s.material_flags |= 32;
+			const auto scale = mat->GetDetailScale();
+			s.detail_scale[0] = scale.X;
+			s.detail_scale[1] = scale.Y;
+		}
+		++next;
+		if ((flags & TEXF_Glowmap) && upload(6, next)) s.material_flags |= 16;
+	}
 
 	// Matriz de modelo só vale para modelos; mundo e sprites usam identidade.
 	if (mModelMatrixEnabled)

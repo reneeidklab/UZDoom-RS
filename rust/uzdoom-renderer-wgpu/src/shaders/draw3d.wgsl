@@ -5,6 +5,7 @@ struct DrawUniform {
     vcolor: vec4<f32>,
     // x: profundidade forçada em 1.0 (glDepthRange(1,1)); y, z: faixa de translucidez (uClipSplit).
     flags: vec4<f32>,
+    material: vec4<f32>,
 };
 struct FrameUniform {
     projection: mat4x4<f32>,
@@ -22,6 +23,14 @@ struct FrameUniform {
 @group(3) @binding(0) var<uniform> frame: FrameUniform;
 @group(1) @binding(0) var draw_texture: texture_2d<f32>;
 @group(1) @binding(1) var draw_sampler: sampler;
+@group(1) @binding(2) var normal_map: texture_2d<f32>;
+@group(1) @binding(3) var metallic_map: texture_2d<f32>;
+@group(1) @binding(4) var roughness_map: texture_2d<f32>;
+@group(1) @binding(5) var ao_map: texture_2d<f32>;
+@group(1) @binding(6) var specular_map: texture_2d<f32>;
+@group(1) @binding(7) var bright_map: texture_2d<f32>;
+@group(1) @binding(8) var glow_map: texture_2d<f32>;
+@group(1) @binding(9) var detail_map: texture_2d<f32>;
 // Buffer de luzes da engine (FLightBuffer): cabeçalho + 4 vec4 por luz.
 @group(2) @binding(0) var<storage, read> lights: array<vec4<f32>>;
 // Ossos do modelo (BoneBuffer da engine), só no pipeline de modelo. Equivale a bones[] do GL.
@@ -195,6 +204,46 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(0.0);
 }
 
+fn mapped_normal(n: vec3<f32>, pos: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let dp1 = dpdx(pos);
+    let dp2 = dpdy(pos);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let t = cross(dp2, n) * duv1.x + cross(n, dp1) * duv2.x;
+    let b = cross(dp2, n) * duv1.y + cross(n, dp1) * duv2.y;
+    let scale = max(dot(t, t), dot(b, b));
+    var map = textureSample(normal_map, draw_sampler, uv).xyz * (255.0 / 127.0) - vec3<f32>(128.0 / 127.0);
+    if (scale < 0.00000001) { return n; }
+    map.y = -map.y;
+    let result = mat3x3<f32>(t * inverseSqrt(scale), b * inverseSqrt(scale), n) * map;
+    return result * inverseSqrt(max(dot(result, result), 0.00000001));
+}
+
+fn pbr_light(i: u32, pos: vec3<f32>, n: vec3<f32>, view: vec3<f32>, albedo: vec3<f32>,
+             metal: f32, rough: f32) -> vec3<f32> {
+    let radiance = light_contribution(i, pos, n);
+    let l = normalize(lights[i].xyz - pos);
+    let h = normalize(view + l);
+    let nv = max(dot(n, view), 0.0);
+    let nl = max(dot(n, l), 0.0);
+    let nh = max(dot(n, h), 0.0);
+    let a2 = pow(rough, 4.0);
+    let d = a2 / max(3.14159265 * pow(nh * nh * (a2 - 1.0) + 1.0, 2.0), 0.000001);
+    let k = pow(rough + 1.0, 2.0) / 8.0;
+    let g = (nv / max(nv * (1.0 - k) + k, 0.0001)) *
+            (nl / max(nl * (1.0 - k) + k, 0.0001));
+    let f0 = mix(vec3<f32>(0.04), albedo, metal);
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - clamp(dot(h, view), 0.0, 1.0), 5.0);
+    let spec = d * g * fresnel / max(4.0 * nv * nl, 0.001);
+    return ((vec3<f32>(1.0) - fresnel) * (1.0 - metal) * albedo / 3.14159265 + spec) * radiance;
+}
+
+fn specular_light(i: u32, pos: vec3<f32>, n: vec3<f32>, view: vec3<f32>) -> vec3<f32> {
+    let halfdir = normalize(view + normalize(lights[i].xyz - pos));
+    let power = pow(max(dot(halfdir, n), 0.0), max(viewpoint.light.w * 4.0, 0.0001));
+    return light_contribution(i, pos, n) * power * viewpoint.alpha.w;
+}
+
 @fragment fn fs_main(v: Out) -> @location(0) vec4<f32> {
     // Normal geométrica pela derivada da posição (os vértices não trazem normal).
     // Derivadas só em fluxo uniforme: calculadas antes de qualquer discard.
@@ -208,7 +257,28 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
         normal = normalize(v.normal);
     }
 
-    let texel = textureSample(draw_texture, draw_sampler, v.uv);
+    let flags = u32(viewpoint.light.z);
+    if ((flags & 1u) != 0u) { normal = mapped_normal(normal, v.wpos, v.uv); }
+    var texel = textureSample(draw_texture, draw_sampler, v.uv);
+    if ((flags & 32u) != 0u) {
+        let detail = textureSample(detail_map, draw_sampler, v.uv * viewpoint.material.xy);
+        texel = vec4<f32>(texel.rgb * detail.rgb * 2.0, texel.a);
+    }
+    let view = normalize(frame.camera.xyz - v.wpos);
+    var metal = 0.0;
+    var rough = 1.0;
+    var ao = 1.0;
+    if ((flags & 4u) != 0u) {
+        metal = textureSample(metallic_map, draw_sampler, v.uv).r;
+        rough = clamp(textureSample(roughness_map, draw_sampler, v.uv).r, 0.04, 1.0);
+        ao = textureSample(ao_map, draw_sampler, v.uv).r;
+    }
+    var specular = vec3<f32>(0.0);
+    if ((flags & 2u) != 0u) { specular = textureSample(specular_map, draw_sampler, v.uv).rgb; }
+    var bright = vec3<f32>(0.0);
+    var glow = vec4<f32>(0.0);
+    if ((flags & 8u) != 0u) { bright = textureSample(bright_map, draw_sampler, v.uv).rgb; }
+    if ((flags & 16u) != 0u) { glow = textureSample(glow_map, draw_sampler, v.uv); }
 
     // Recortes do GL (main.vp), depois do textureSample para manter o fluxo uniforme.
     // ClipDistance0: plano de altura (espelho plano), senão linha de portal.
@@ -241,16 +311,29 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     // Luzes dinâmicas (ProcessMaterialLight de material_normal.fp).
     var dyn = frame.dynlight.rgb;
     var addl = vec3<f32>(0.0);
+    var spec_light = vec3<f32>(0.0);
+    var pbr = vec3<f32>(0.0);
+    let albedo = pow(max(texel.rgb, vec3<f32>(0.0)), vec3<f32>(2.2));
     let idx = i32(viewpoint.light.y);
     if (idx >= 0) {
         let hdr = vec4<i32>(lights[u32(idx)]) + vec4<i32>(idx + 1);
         // Moduladas: [x, y); subtrativas: [y, z); aditivas: [z, w).
         if (hdr.z > hdr.x) {
             for (var i = hdr.x; i < hdr.y; i = i + 4) {
-                dyn = dyn + light_contribution(u32(i), v.wpos, normal);
+                if ((flags & 4u) != 0u) {
+                    pbr += pbr_light(u32(i), v.wpos, normal, view, albedo, metal, rough);
+                } else {
+                    dyn += light_contribution(u32(i), v.wpos, normal);
+                    if ((flags & 2u) != 0u) { spec_light += specular_light(u32(i), v.wpos, normal, view); }
+                }
             }
             for (var i = hdr.y; i < hdr.z; i = i + 4) {
-                dyn = dyn - light_contribution(u32(i), v.wpos, normal);
+                if ((flags & 4u) != 0u) {
+                    pbr -= pbr_light(u32(i), v.wpos, normal, view, albedo, metal, rough);
+                } else {
+                    dyn -= light_contribution(u32(i), v.wpos, normal);
+                    if ((flags & 2u) != 0u) { spec_light -= specular_light(u32(i), v.wpos, normal, view); }
+                }
             }
         }
         if (hdr.w > hdr.z) {
@@ -263,6 +346,16 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     // Modo padrão da GL: base x clamp(cor + dinâmicas, 0, 1.4); depois aditivas com clamp em 1.
     let base = select(texel.rgb, vec3<f32>(1.0), viewpoint.light.x == -2.0);
     var frag = base * clamp(lightcol + dyn, vec3<f32>(0.0), vec3<f32>(1.4));
+    if ((flags & 4u) != 0u) {
+        let f0 = mix(vec3<f32>(0.04), albedo, metal);
+        let fresnel = f0 + (max(vec3<f32>(1.0 - rough), f0) - f0) *
+            pow(1.0 - clamp(dot(normal, view), 0.0, 1.0), 5.0);
+        let ambient = (vec3<f32>(1.0) - fresnel) * pow(max(lightcol + dyn, vec3<f32>(0.0)), vec3<f32>(2.2)) * albedo * ao;
+        frag = pow(max(ambient + pbr, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    } else if ((flags & 2u) != 0u) {
+        frag += specular * spec_light;
+    }
     frag = clamp(frag + addl, vec3<f32>(0.0), vec3<f32>(1.0));
+    frag = min(mix(frag, glow.rgb, glow.a) + bright, vec3<f32>(1.0));
     return vec4<f32>(frag, texel.a * viewpoint.vcolor.a);
 }

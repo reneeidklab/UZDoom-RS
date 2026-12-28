@@ -24,6 +24,9 @@
 #include "hw_portal.h"
 #include "hw_renderstate.h"
 #include "hw_drawinfo.h"
+#include "hw_models.h"
+#include "d_net.h"
+#include "d_player.h"
 #include "po_man.h"
 #include "models.h"
 #include "hw_clock.h"
@@ -43,6 +46,8 @@
 EXTERN_CVAR(Float, r_visibility)
 EXTERN_CVAR(Int, r_distance_cull_type)
 EXTERN_CVAR(Float, r_line_distance_cull)
+EXTERN_CVAR(Bool, r_debug_disable_vis_filter)
+extern uint32_t r_renderercaps;
 CVAR(Bool, gl_bandedswlight, false, CVAR_ARCHIVE)
 CVAR(Bool, gl_sort_textures, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Bool, gl_no_skyclear, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
@@ -577,6 +582,46 @@ void HWDrawInfo::RenderScene(FRenderState &state)
 
 	screen->mBones->Map();
 	drawlists[GLDL_MODELS].Draw(this, state, false);
+	// Shadow casters are gathered independently of the BSP's visible actor
+	// lists. A model outside the view can still project onto a visible floor.
+	const double shadowDistance = ModelShadowDrawDistance();
+	if (shadowDistance > 0.0 && Viewpoint.sector)
+	{
+		auto drawCasters = [&](auto &it)
+		{
+			for (AActor *actor; (actor = it.Next()) != nullptr; )
+			{
+				if (!actor->Sector || actor->Sector->PortalGroup != Viewpoint.sector->PortalGroup ||
+					(actor == Viewpoint.camera && !Viewpoint.showviewer) || (actor->renderflags & RF_INVISIBLE) ||
+					!actor->IsVisibleToPlayer() || !actor->RenderStyle.IsVisible(actor->InterpolatedAlpha(Viewpoint.TicFrac)))
+					continue;
+				if ((!r_debug_disable_vis_filter && (actor->RenderRequired & ~r_renderercaps)) ||
+					(actor->RenderHidden & r_renderercaps))
+					continue;
+				// Broad phase includes room for a projected shadow beyond the caster.
+				const double reach = shadowDistance + actor->RenderRadius() + std::max(1024.0, double(actor->Height) * 12.0);
+				if ((actor->Pos().XY() - Viewpoint.Pos.XY()).LengthSquared() > reach * reach)
+					continue;
+				if (actor->picnum.isValid()) continue;
+				int sprite = actor->sprite;
+				DVector2 scale = actor->InterpolatedScale(Viewpoint.TicFrac);
+				if (actor->player) P_CheckPlayerSprite(actor, sprite, scale);
+				auto *model = FindModelFrame(actor, sprite, actor->frame, !!(actor->flags & MF_DROPPED));
+				if (!model) continue;
+				const double frac = Net_ModifyObjectFrac(actor, Viewpoint.TicFrac);
+				DVector3 pos = actor->InterpolatedPosition(Viewpoint.TicFrac) + actor->WorldOffset;
+				if ((actor->renderflags & RF_SPRITETYPEMASK) == RF_FACESPRITE) pos.Z -= actor->Floorclip;
+				pos.Z += actor->GetBobOffset(frac);
+				FHWModelRenderer renderer(this, state, -1);
+				RenderModelShadow(&renderer, pos.X, pos.Y, pos.Z, model, actor, frac, Viewpoint.Pos);
+			}
+		};
+		auto actors = Level->GetThinkerIterator<AActor>();
+		drawCasters(actors);
+		auto clientActors = Level->GetClientSideThinkerIterator<AActor>();
+		drawCasters(clientActors);
+		state.SetVertexBuffer(screen->mVertexData);
+	}
 	screen->mBones->Unmap();
 
 	state.SetRenderStyle(STYLE_Translucent);

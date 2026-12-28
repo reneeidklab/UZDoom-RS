@@ -65,6 +65,7 @@ EXTERN_CVAR(Bool, r_debug_disable_vis_filter)
 EXTERN_CVAR(Float, transsouls)
 EXTERN_CVAR(Float, r_actorspriteshadowalpha)
 EXTERN_CVAR(Float, r_actorspriteshadowfadeheight)
+EXTERN_CVAR(Float, r_actorspriteshadowdist)
 EXTERN_CVAR(Int, r_distance_cull_type)
 
 //==========================================================================
@@ -1400,6 +1401,14 @@ void HWSprite::Process(HWDrawInfo *di, AActor* thing, sector_t * sector, area_t 
 	{
 		RenderStyle = STYLE_Stencil;
 		ThingColor = MAKEARGB(255, 0, 0, 0);
+		// Fade before the distance cutoff so the shadow cannot pop into view.
+		const double limit = double(r_actorspriteshadowdist);
+		if (limit > 0.0)
+		{
+			const double distance = (thingpos - vp.Pos).Length();
+			const double f = std::max(0.0, std::min(1.0, (limit - distance) / (limit * 0.25)));
+			trans *= float(f * f * (3.0 - 2.0 * f));
+		}
 		// fade shadow progressively as the thing moves higher away from the floor
 		if (r_actorspriteshadowfadeheight > 0.0) {
 			trans *= clamp(0.0f, float(r_actorspriteshadowalpha - (thingpos.Z - thing->floorz) * (1.0 / r_actorspriteshadowfadeheight)), float(r_actorspriteshadowalpha));

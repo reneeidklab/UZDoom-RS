@@ -693,6 +693,11 @@ pub struct WgpuRenderStateC {
     pub bone_base: i32,
     /// Id do buffer de ossos na GPU (0 = nenhum).
     pub bone_buffer: u32,
+    pub material_layers: [u32; 8],
+    pub material_flags: u32,
+    pub glossiness: f32,
+    pub specular_level: f32,
+    pub detail_scale: [f32; 2],
 }
 
 /// Registra uma limpeza de profundidade e/ou stencil no meio do frame.
@@ -738,6 +743,11 @@ pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, state: *const 
                 blend: s.blend,
                 bone_base: s.bone_base,
                 bone_buffer: s.bone_buffer,
+                material_layers: s.material_layers,
+                material_flags: s.material_flags,
+                glossiness: s.glossiness,
+                specular_level: s.specular_level,
+                detail_scale: s.detail_scale,
                 ..RenderState3D::default()
             });
         }

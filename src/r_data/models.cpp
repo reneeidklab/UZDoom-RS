@@ -50,6 +50,10 @@ CVAR(Bool, gl_interpolate_model_frames, true, CVAR_ARCHIVE)
 CVAR(Bool, models_shadows, true, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Float, models_shadows_yaw, 0.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Float, models_shadows_pitch, 60.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+CUSTOM_CVAR(Float, models_shadows_distance, 256.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+{
+	if (self < 0.f) self = 0.f;
+}
 float ModelShadowPassAlpha = MODEL_SHADOW_ALPHA;
 
 EXTERN_CVAR (Bool, r_drawvoxels)
@@ -298,6 +302,79 @@ static bool ModelCanProjectToFloor(const AActor *actor, const FSpriteModelFrame 
 	return actor->ceilingz - top > 8.0;
 }
 
+double ModelShadowDrawDistance()
+{
+	return models_shadows ? double(models_shadows_distance) : 0.0;
+}
+
+// Fade by distance to the projected segment, including its far end. This
+// keeps a shadow visible when its caster is outside the camera frustum.
+static float ModelShadowDistanceFade(const AActor *actor, const ModelShadowInfo &shadow,
+	const ModelShadowPlane &plane, const DVector3 &viewpos)
+{
+	const double limit = ModelShadowDrawDistance();
+	if (limit <= 0.0) return 0.f;
+	DVector3 top(actor->X(), actor->Z() + actor->Height, actor->Y());
+	const double height = plane.p[0] * top.X + plane.p[1] * top.Y + plane.p[2] * top.Z + plane.p[3];
+	DVector3 dir = shadow.point ? DVector3(top.X - shadow.pos.X, top.Y - shadow.pos.Y, top.Z - shadow.pos.Z) : shadow.dir;
+	const double denom = plane.p[0] * dir.X + plane.p[1] * dir.Y + plane.p[2] * dir.Z;
+	double t = fabs(denom) > 1e-6 ? std::max(0.0, -height / denom) : 0.0;
+	const double endX = top.X + dir.X * t, endY = top.Z + dir.Z * t;
+	const double dx = endX - actor->X(), dy = endY - actor->Y();
+	const double len2 = dx * dx + dy * dy;
+	const double along = len2 > 1e-6 ? std::max(0.0, std::min(1.0,
+		((viewpos.X - actor->X()) * dx + (viewpos.Y - actor->Y()) * dy) / len2)) : 0.0;
+	const double dist = std::max(0.0, hypot(viewpos.X - actor->X() - along * dx,
+		viewpos.Y - actor->Y() - along * dy) - actor->RenderRadius());
+	const double f = std::max(0.0, std::min(1.0, (limit - dist) / (limit * 0.25)));
+	return float(f * f * (3.0 - 2.0 * f));
+}
+
+void RenderModelShadow(FModelRenderer *renderer, float x, float y, float z, FSpriteModelFrame *smf,
+	AActor *actor, double ticFrac, const DVector3 &viewpos)
+{
+	const int smf_flags = smf->getFlags(actor->modelData);
+	if (ModelShadowDrawDistance() <= 0.0 || (smf_flags & MDL_DONTCASTSHADOW) ||
+		!ModelCanProjectToFloor(actor, smf) || R_ActorHasShadowExclusion(actor) ||
+		ModelHasDefinedBrightmap(smf, actor->modelData.ForceGet()))
+		return;
+
+	const ModelShadowInfo shadow = ComputeModelShadow(actor->Level, actor);
+	const ModelShadowPlane plane = ModelReceiverPlane(actor);
+	const float fade = ModelShadowDistanceFade(actor, shadow, plane, viewpos);
+	if (fade <= 0.f) return;
+	const DVector2 scale = actor->InterpolatedScale(ticFrac);
+	const float orientation = scale.X * smf->xscale * scale.X * smf->yscale * scale.Y * smf->zscale;
+	const VSMatrix objectToWorldMatrix = smf->ObjectToWorldMatrix(actor, x, y, z, ticFrac);
+	const DVector3 actorGL(actor->X(), actor->Z(), actor->Y());
+	FTranslationID translation = (smf_flags & MDL_IGNORETRANSLATION) ? NO_TRANSLATION : actor->Translation;
+	const int shadowFlags = smf_flags | MDL_SHADOWPASS | MDL_DONTCULLBACKFACES;
+	const int samples = ModelShadowSampleCount();
+	for (int i = 0; i < samples; i++)
+	{
+		ModelShadowPassAlpha = 1.f - powf(1.f - MODEL_SHADOW_ALPHA * fade, float(ModelShadowSampleWeight(i, samples)));
+		VSMatrix shadowMatrix;
+		if (shadow.point)
+		{
+			const DVector3 lightGL = ModelShadowSampleLight(shadow, i, samples, actorGL);
+			if (plane.p[0] * lightGL.X + plane.p[1] * lightGL.Y + plane.p[2] * lightGL.Z + plane.p[3] <= 0.01)
+				continue;
+			shadowMatrix = ShadowProjectionMatrix(plane, lightGL, true);
+		}
+		else
+		{
+			const DVector3 dir = ModelShadowSampleDir(shadow.dir, i, samples);
+			if (plane.p[0] * dir.X + plane.p[1] * dir.Y + plane.p[2] * dir.Z >= -0.0001)
+				continue;
+			shadowMatrix = ShadowProjectionMatrix(plane, dir, false);
+		}
+		shadowMatrix.multMatrix(objectToWorldMatrix);
+		renderer->BeginDrawModel(actor->RenderStyle, shadowFlags, shadowMatrix, orientation < 0);
+		RenderFrameModels(renderer, actor->Level, smf, actor->state, actor->tics, ticFrac, translation, actor);
+		renderer->EndDrawModel(actor->RenderStyle, shadowFlags);
+	}
+}
+
 void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteModelFrame *smf, AActor *actor, double ticFrac)
 {
 	int smf_flags = smf->getFlags(actor->modelData);
@@ -306,52 +383,11 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 		translation = actor->Translation;
 
 	VSMatrix objectToWorldMatrix = smf->ObjectToWorldMatrix(actor, x, y, z, ticFrac);
-
 	const DVector2 scale = actor->InterpolatedScale(ticFrac);
 	float scaleFactorX = scale.X * smf->xscale;
 	float scaleFactorY = scale.X * smf->yscale;
 	float scaleFactorZ = scale.Y * smf->zscale;
 	float orientation = scaleFactorX * scaleFactorY * scaleFactorZ;
-
-	if (models_shadows && !(smf_flags & MDL_DONTCASTSHADOW) && ModelCanProjectToFloor(actor, smf) &&
-		!R_ActorHasShadowExclusion(actor) && !ModelHasDefinedBrightmap(smf, actor->modelData.ForceGet()))
-	{
-		const ModelShadowInfo shadow = ComputeModelShadow(actor->Level, actor);
-		const DVector3 actorGL(actor->X(), actor->Z(), actor->Y());
-
-		// Shadow pass: the model flattened onto the floor, drawn before the model itself.
-		const int shadowFlags = smf_flags | MDL_SHADOWPASS | MDL_DONTCULLBACKFACES;
-		const int samples = ModelShadowSampleCount();
-		float passAlpha[8];
-		for (int i = 0; i < samples; ++i)
-			passAlpha[i] = 1.f - powf(1.f - MODEL_SHADOW_ALPHA, float(ModelShadowSampleWeight(i, samples)));
-		// Per-pass alpha comes from the weight of each pass, set inside the loop.
-		const ModelShadowPlane plane = ModelReceiverPlane(actor);
-		for (int i = 0; i < samples; i++)
-		{
-			// Keep opacity stable as lights change the shadow color.
-			ModelShadowPassAlpha = passAlpha[i];
-			VSMatrix shadowMatrix;
-			if (shadow.point)
-			{
-				const DVector3 lightGL = ModelShadowSampleLight(shadow, i, samples, actorGL);
-				if (plane.p[0] * lightGL.X + plane.p[1] * lightGL.Y + plane.p[2] * lightGL.Z + plane.p[3] <= 0.01)
-					continue;	// the light is below this plane: no shadow here
-				shadowMatrix = ShadowProjectionMatrix(plane, lightGL, true);
-			}
-			else
-			{
-				const DVector3 dir = ModelShadowSampleDir(shadow.dir, i, samples);
-				if (plane.p[0] * dir.X + plane.p[1] * dir.Y + plane.p[2] * dir.Z >= -0.0001)
-					continue;
-				shadowMatrix = ShadowProjectionMatrix(plane, dir, false);
-			}
-			shadowMatrix.multMatrix(objectToWorldMatrix);
-			renderer->BeginDrawModel(actor->RenderStyle, shadowFlags, shadowMatrix, orientation < 0);
-			RenderFrameModels(renderer, actor->Level, smf, actor->state, actor->tics, ticFrac, translation, actor);
-			renderer->EndDrawModel(actor->RenderStyle, shadowFlags);
-		}
-	}
 
 	renderer->BeginDrawModel(actor->RenderStyle, smf_flags, objectToWorldMatrix, orientation < 0);
 	RenderFrameModels(renderer, actor->Level, smf, actor->state, actor->tics, ticFrac, translation, actor);

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use glam::{Mat4, Vec3};
 use wgpu::util::DeviceExt;
 
-const DRAW_BYTES: u64 = 128;
+const DRAW_BYTES: u64 = 144;
 const FRAME_BYTES: u64 = 224;
 const INITIAL_SLOTS: u64 = 256;
 /// Textura 0 é branca 1x1: usada quando o comando não tem textura.
@@ -204,6 +204,11 @@ pub struct RenderState3D {
     pub bone_base: i32,
     /// Buffer de ossos da engine na GPU (0 = nenhum).
     pub bone_buffer: u32,
+    pub material_layers: [u32; 8],
+    pub material_flags: u32,
+    pub glossiness: f32,
+    pub specular_level: f32,
+    pub detail_scale: [f32; 2],
 }
 
 impl Default for RenderState3D {
@@ -235,6 +240,11 @@ impl Default for RenderState3D {
             interpolation: 0.0,
             bone_base: -1,
             bone_buffer: 0,
+            material_layers: [0; 8],
+            material_flags: 0,
+            glossiness: 0.0,
+            specular_level: 0.0,
+            detail_scale: [1.0, 1.0],
         }
     }
 }
@@ -377,6 +387,7 @@ pub struct Renderer2D {
     format: wgpu::TextureFormat,
     uniform_layout: wgpu::BindGroupLayout,
     texture_layout: wgpu::BindGroupLayout,
+    material_cache: HashMap<(u32, [u32; 8]), wgpu::BindGroup>,
     sampler: wgpu::Sampler,
     world_sampler: wgpu::Sampler,
     texture_filter: i32,
@@ -447,26 +458,27 @@ impl Renderer2D {
                     has_dynamic_offset: false, min_binding_size: wgpu::BufferSize::new(FRAME_BYTES) }, count: None,
             }],
         });
+        let mut texture_entries = vec![
+            wgpu::BindGroupLayoutEntry {
+                binding: 0, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering), count: None,
+            },
+        ];
+        for binding in 2..10 {
+            texture_entries.push(wgpu::BindGroupLayoutEntry {
+                binding, visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2, multisampled: false }, count: None,
+            });
+        }
         let texture_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("UZDoom-RS 2D Texture Layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
+            entries: &texture_entries,
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
@@ -601,6 +613,7 @@ impl Renderer2D {
             format,
             uniform_layout,
             texture_layout,
+            material_cache: HashMap::new(),
             sampler,
             world_sampler,
             texture_filter: -1,
@@ -705,6 +718,7 @@ impl Renderer2D {
 
     pub fn destroy_texture(&mut self, id: u32) {
         if id != WHITE_TEXTURE_ID {
+            self.material_cache.clear();
             if let Some(texture) = self.textures.remove(&id) {
                 self.retired_textures.insert(id, texture);
             }
@@ -715,6 +729,7 @@ impl Renderer2D {
     pub fn set_texture_filter(&mut self, device: &wgpu::Device, filter: i32) {
         let filter = if (0..=6).contains(&filter) { filter } else { 6 };
         if filter == self.texture_filter { return; }
+        self.material_cache.clear();
         // Match the seven OpenGL minification, magnification and mip modes.
         let nearest = wgpu::FilterMode::Nearest;
         let linear = wgpu::FilterMode::Linear;
@@ -735,13 +750,7 @@ impl Renderer2D {
         });
         for texture in self.textures.values_mut().chain(self.retired_textures.values_mut()) {
             let view = texture._texture.create_view(&Default::default());
-            texture.world_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("World texture group"), layout: &self.texture_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.world_sampler) },
-                ],
-            });
+            texture.world_bind_group = material_group(device, &self.texture_layout, &self.world_sampler, &view, &[&view; 8]);
         }
         self.texture_filter = filter;
     }
@@ -930,11 +939,15 @@ impl Renderer2D {
                 draw[68..72].copy_from_slice(&st.interpolation.to_ne_bytes());
                 draw[80..84].copy_from_slice(&st.light_level.to_ne_bytes());
                 draw[84..88].copy_from_slice(&(st.light_index as f32).to_ne_bytes());
+                draw[88..92].copy_from_slice(&(st.material_flags as f32).to_ne_bytes());
+                draw[92..96].copy_from_slice(&st.glossiness.to_ne_bytes());
+                draw[76..80].copy_from_slice(&st.specular_level.to_ne_bytes());
                 draw[96..112].copy_from_slice(bytemuck::cast_slice(&st.vertex_color));
                 // alpha.z: 1 = desenho de modelo, que usa a normal do vértice (ver draw3d.wgsl).
                 draw[72..76].copy_from_slice(&(if command.model_vertex { 1.0f32 } else { 0.0f32 }).to_ne_bytes());
                 // flags.w: uBoneIndexBase (-1 = sem skinning).
                 draw[124..128].copy_from_slice(&(st.bone_base as f32).to_ne_bytes());
+                draw[128..136].copy_from_slice(bytemuck::cast_slice(&st.detail_scale));
                 // flags: x = profundidade em 1.0; y, z = faixa de translucidez.
                 let depth_far = if st.depth_far { 1.0f32 } else { 0.0f32 };
                 draw[112..116].copy_from_slice(&depth_far.to_ne_bytes());
@@ -1050,6 +1063,21 @@ impl Renderer2D {
                     self.bone_cache.insert(id, group);
                 }
             }
+        }
+
+        // Reuse material bindings across draws and frames. Missing layers
+        // bind the base texture; the shader only samples enabled layers.
+        for (command, state) in commands.iter().zip(states.iter()) {
+            if !command.is_3d || state.material_flags == 0 { continue; }
+            let key = (command.texture, state.material_layers);
+            if self.material_cache.contains_key(&key) { continue; }
+            let lookup = |id: u32| self.textures.get(&id).or_else(|| self.retired_textures.get(&id));
+            let Some(base) = lookup(command.texture).or_else(|| lookup(WHITE_TEXTURE_ID)) else { continue; };
+            let base_view = base._texture.create_view(&Default::default());
+            let views = state.material_layers.map(|id| lookup(id).map(|t| t._texture.create_view(&Default::default())));
+            let layers = views.each_ref().map(|v| v.as_ref().unwrap_or(&base_view));
+            let group = material_group(device, &self.texture_layout, &self.world_sampler, &base_view, &layers);
+            self.material_cache.insert(key, group);
         }
 
         // Busca antes e depois de destruídos no frame.
@@ -1185,9 +1213,13 @@ impl Renderer2D {
                     pass.set_bind_group(3, &self.frame_groups[frame_slots[slot]], &[]);
                     last_frame = Some(frame_slots[slot]);
                 }
-                if last_texture != Some(command.texture) {
-                    pass.set_bind_group(1, if want_3d { &texture.world_bind_group } else { &texture.bind_group }, &[]);
-                    last_texture = Some(command.texture);
+                let material_key = (command.texture, if want_3d { states[slot].material_layers } else { [0; 8] });
+                if last_texture != Some(material_key) {
+                    let group = if want_3d {
+                        self.material_cache.get(&material_key).unwrap_or(&texture.world_bind_group)
+                    } else { &texture.bind_group };
+                    pass.set_bind_group(1, group, &[]);
+                    last_texture = Some(material_key);
                 }
                 let light_id = states[slot].light_buffer;
                 if last_light != Some(light_id) {
@@ -1225,6 +1257,7 @@ impl Renderer2D {
                         if !c.model_vertex || !c.is_3d || !c.indexed
                             || c.vertex_buffer != command.vertex_buffer || c.index_buffer != command.index_buffer
                             || c.texture != command.texture || c.index_offset != command.index_offset
+                            || states[next_slot].material_layers != states[slot].material_layers
                             || c.index_count != command.index_count || c.base_vertex != command.base_vertex
                             || c.scissor != command.scissor || c.blend != command.blend
                             || frame_slots[next_slot] != frame_slots[slot]
@@ -1251,6 +1284,7 @@ impl Renderer2D {
                             || c.is_3d != command.is_3d || c.blend != command.blend
                             || c.vertex_buffer != command.vertex_buffer || c.index_buffer != command.index_buffer
                             || c.texture != command.texture || c.base_vertex != command.base_vertex
+                            || states[next].material_layers != states[slot].material_layers
                             || c.model_vertex != command.model_vertex || c.scissor != command.scissor
                             || c.index_offset as u64 != command.index_offset as u64 + index_count as u64
                             || frame_slots[next] != frame_slots[slot]
@@ -1925,6 +1959,20 @@ mod gpu_tests {
         renderer.render(&device, &queue, &target.create_view(&Default::default()), (16, 16),
             wgpu::Color::BLACK, &depth.create_view(&Default::default()));
         assert_eq!(renderer.last_stats.draws, 1);
+        // Exercise the material bind group and the PBR shader path.
+        renderer.set_render_state(RenderState3D {
+            material_layers: [WHITE_TEXTURE_ID; 8],
+            material_flags: 1 | 4 | 8 | 16 | 32,
+            detail_scale: [2.0, 2.0],
+            ..RenderState3D::default()
+        });
+        renderer.push_command(DrawCommand {
+            vertex_buffer: vb, index_buffer: ib, texture: WHITE_TEXTURE_ID, index_offset: 0,
+            index_count: 3, base_vertex: 0, scissor: None, blend: BlendMode::Alpha,
+            projection, is_3d: true, indexed: true, strip: false, model_vertex: true,
+        });
+        renderer.render(&device, &queue, &target.create_view(&Default::default()), (16, 16),
+            wgpu::Color::BLACK, &depth.create_view(&Default::default()));
         let presenter = crate::present::Presenter::new(&device, format);
         presenter.set_color_settings(&queue, &[1.0 / 2.2, 1.2, 1.0, 0.0, 1.1, 2.0, 0.0, 0.0]);
         let scaled = presenter.target(&device, (8, 8));
@@ -1932,6 +1980,18 @@ mod gpu_tests {
         let error = pollster::block_on(scope.pop());
         assert!(error.is_none(), "{error:?}");
     }
+}
+
+fn material_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler,
+    base: &wgpu::TextureView, layers: &[&wgpu::TextureView; 8]) -> wgpu::BindGroup {
+    let mut entries = vec![
+        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(base) },
+        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+    ];
+    for (i, layer) in layers.iter().enumerate() {
+        entries.push(wgpu::BindGroupEntry { binding: i as u32 + 2, resource: wgpu::BindingResource::TextureView(layer) });
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor { label: Some("Material textures"), layout, entries: &entries })
 }
 
 fn make_texture(
@@ -1992,28 +2052,8 @@ fn make_texture(
     }
 
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("UZDoom-RS 2D Texture Bind Group"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(&view),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-
-    let world_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("World texture group"), layout,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(world_sampler) },
-        ],
-    });
+    let bind_group = material_group(device, layout, sampler, &view, &[&view; 8]);
+    let world_bind_group = material_group(device, layout, world_sampler, &view, &[&view; 8]);
     GpuTexture {
         _texture: texture,
         bind_group,
