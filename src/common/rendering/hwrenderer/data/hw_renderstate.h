@@ -595,6 +595,8 @@ public:
 	FRenderStyle GetRenderStyle() const { return mRenderStyle; }
 	FVector4 GetVertexColor() const { return mStreamData.uVertexColor; }
 	float GetDesaturation() const { return mStreamData.uDesaturationFactor; }
+	FVector4 GetDynLight() const { return mStreamData.uDynLightColor; }
+	bool GetFogEnabled() const { return mFogEnabled != 0; }
 
 	void SetRenderStyle(FRenderStyle rs)
 	{

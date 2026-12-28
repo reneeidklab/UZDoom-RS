@@ -37,6 +37,8 @@
 #include "v_video.h"
 #include "hw_bonebuffer.h"
 #include "hw_cvars.h"
+#include <algorithm>
+#include <vector>
 
 
 #ifdef _MSC_VER
@@ -79,6 +81,49 @@ static VSMatrix ShadowProjectionMatrix(double yawDeg, double pitchDeg, float pla
 	VSMatrix result;
 	result.loadMatrix(m);
 	return result;
+}
+
+// Distinct floor heights of the level, sorted. Cached per tic, since lifts move floors.
+static std::vector<double> sShadowFloorHeights;
+static const FLevelLocals *sShadowLevel = nullptr;
+static int sShadowTic = -1;
+// Shadow planes per model: at most this many floors, the highest ones below the actor.
+static const size_t ModelShadowMaxPlanes = 4;
+
+static void UpdateShadowFloorHeights(FLevelLocals *Level)
+{
+	if (Level == sShadowLevel && Level->maptime == sShadowTic)
+		return;
+	sShadowFloorHeights.clear();
+	for (auto &sec : Level->sectors)
+		sShadowFloorHeights.push_back(sec.CenterFloor());
+	std::sort(sShadowFloorHeights.begin(), sShadowFloorHeights.end());
+	// Merge heights within one map unit, so each floor level gives a single plane.
+	sShadowFloorHeights.erase(std::unique(sShadowFloorHeights.begin(), sShadowFloorHeights.end(),
+		[](double a, double b) { return b - a < 1.0; }), sShadowFloorHeights.end());
+	sShadowLevel = Level;
+	sShadowTic = Level->maptime;
+}
+
+// Planes the shadow of an actor is projected onto: the highest floors at or below it.
+// Each plane is only visible on the floor at its own height, because the depth test is kept on.
+static void ModelShadowPlanes(FLevelLocals *Level, double actorZ, double fallback, std::vector<double> &out)
+{
+	out.clear();
+	if (Level == nullptr || Level->sectors.Size() == 0)
+	{
+		out.push_back(fallback);
+		return;
+	}
+	UpdateShadowFloorHeights(Level);
+	const auto &h = sShadowFloorHeights;
+	for (size_t i = h.size(); i-- > 0 && out.size() < ModelShadowMaxPlanes; )
+	{
+		if (h[i] <= actorZ)
+			out.push_back(h[i]);
+	}
+	if (out.empty())
+		out.push_back(h.empty() ? fallback : h[0]);
 }
 
 // Number of shadow passes: 1 with the hard filter, otherwise scaled from gl_shadowmap_quality (128..8192 -> 1..16).
@@ -138,11 +183,14 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 		const int samples = ModelShadowSampleCount();
 		// N stacked translucent passes add up to MODEL_SHADOW_ALPHA.
 		ModelShadowPassAlpha = 1.f - powf(1.f - MODEL_SHADOW_ALPHA, 1.f / samples);
+		std::vector<double> planes;
+		ModelShadowPlanes(actor->Level, actor->Z(), actor->floorz, planes);
+		for (double planeZ : planes)
 		for (int i = 0; i < samples; i++)
 		{
 			double yaw, pitch;
 			ModelShadowSampleDirection(i, samples, yaw, pitch);
-			VSMatrix shadowMatrix = ShadowProjectionMatrix(yaw, pitch, float(actor->floorz) + MODEL_SHADOW_LIFT);
+			VSMatrix shadowMatrix = ShadowProjectionMatrix(yaw, pitch, float(planeZ) + MODEL_SHADOW_LIFT);
 			shadowMatrix.multMatrix(objectToWorldMatrix);
 			renderer->BeginDrawModel(actor->RenderStyle, shadowFlags, shadowMatrix, orientation < 0);
 			RenderFrameModels(renderer, actor->Level, smf, actor->state, actor->tics, ticFrac, translation, actor);

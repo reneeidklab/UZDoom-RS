@@ -40,6 +40,9 @@ class FHWModelRenderer : public FModelRenderer
 	FRenderStyle savedStyle;
 	FVector4 savedColor;
 	float savedDesat = 0.f;
+	int savedLightIndex = -1;
+	FVector4 savedDynLight;
+	bool savedFog = false;
 	HWDrawInfo *di;
 	FRenderState &state;
 public:

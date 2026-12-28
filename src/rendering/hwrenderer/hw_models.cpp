@@ -58,6 +58,13 @@ void FHWModelRenderer::BeginDrawModel(FRenderStyle style, int smf_flags, const V
 		state.SetRenderStyle(STYLE_Translucent);
 		state.SetColor(0.f, 0.f, 0.f, ModelShadowPassAlpha);
 		state.SetDepthMask(false);
+		// Sombra escura: sem luz dinâmica, sem luz indexada e sem névoa, senão a cor preta ganha tinta.
+		savedLightIndex = modellightindex;
+		modellightindex = -1;
+		savedDynLight = state.GetDynLight();
+		state.SetDynLight(0.f, 0.f, 0.f);
+		savedFog = state.GetFogEnabled();
+		state.EnableFog(0);
 	}
 	// [BB] In case the model should be rendered translucent, do back face culling.
 	// This solves a few of the problems caused by the lack of depth sorting.
@@ -79,6 +86,9 @@ void FHWModelRenderer::EndDrawModel(FRenderStyle style, int smf_flags)
 		state.SetRenderStyle(savedStyle);
 		state.SetColor(savedColor.X, savedColor.Y, savedColor.Z, savedColor.W, int(savedDesat * 255.f + 0.5f));
 		state.SetDepthMask(true);
+		modellightindex = savedLightIndex;
+		state.SetDynLight(savedDynLight.X, savedDynLight.Y, savedDynLight.Z);
+		state.EnableFog(savedFog);
 		shadowPass = false;
 	}
 	state.SetBoneIndexBase(-1);
