@@ -619,6 +619,7 @@ OptionMenu "WeaponsControlMenu" protected
 	Control    "$CNTRLMNU_USER2"            , "+user2"
 	Control    "$CNTRLMNU_USER3"            , "+user3"
 	Control    "$CNTRLMNU_USER4"            , "+user4"
+  Control    "Voice talk"                 , "+voicetalk"
 }
 
 OptionMenu "InventoryControlsMenu" protected
@@ -2804,6 +2805,8 @@ OptionMenu SoundOptions protected
 	}
 	Submenu "$SNDMNU_MODREPLAYER",      "ModReplayerOptions"
 	Submenu "$OPTMNU_REVERB",           "ReverbEdit"
+	StaticText " "
+	Slider "Voicechat Volume", "voip_volume", 0, 2, 0.05, 0, "", 0, Gray, 100, "$VALFORMAT_PERCENT"
 	StaticText " "
 	Command "$SNDMNU_RESTART",          "snd_reset"
 }

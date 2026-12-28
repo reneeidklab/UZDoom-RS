@@ -723,16 +723,29 @@ static void ClientConnecting(int client)
 // Envia um quadro de voz a todos os outros clientes, fora da montagem dos tics.
 void Net_SendVoice(const uint8_t* data, size_t len)
 {
-	if (!netgame || demoplayback || data == nullptr || len == 0 || len + 1 > MAX_MSGLEN)
+	if (!netgame || demoplayback || data == nullptr || len == 0 || len + 2 > MAX_MSGLEN)
 		return;
 
+	// Formato: [NCMD_VOICE][id do emissor][quadro]. O id vai no pacote para que o
+	// host possa retransmitir sem perder quem está falando.
 	NetBuffer[0] = NCMD_VOICE;
-	memcpy(&NetBuffer[1], data, len);
+	NetBuffer[1] = static_cast<uint8_t>(consoleplayer);
+	memcpy(&NetBuffer[2], data, len);
 
-	for (auto client : NetworkClients)
+	const size_t size = len + 2;
+	if (consoleplayer == Net_Arbitrator)
 	{
-		if (client != consoleplayer)
-			HSendPacket(client, len + 1);
+		// Host: envia para todos os clientes.
+		for (auto client : NetworkClients)
+		{
+			if (client != consoleplayer)
+				HSendPacket(client, size);
+		}
+	}
+	else
+	{
+		// Cliente (packet server): só tem conexão com o host, que retransmite.
+		HSendPacket(Net_Arbitrator, size);
 	}
 }
 
@@ -944,20 +957,42 @@ static void GetPackets()
 
 		if (type == NCMD_VOICE)
 		{
-			// Respeita os mutes do cliente local.
-			if (!(MutedClients & ((uint64_t)1u << clientNum)))
+			const int speaker = NetBuffer[1];
+			const size_t size = NetBufferLength;
+
+			// Um cliente só pode falar por si mesmo: id diferente do remetente é forjado.
+			const bool forged = clientNum != Net_Arbitrator && speaker != clientNum;
+			if (size > 2 && size <= 1024 && speaker < SMAXPLAYERS && !forged)
 			{
-				float x = 0.0f, y = 0.0f, z = 0.0f;
-				if (players[clientNum].mo)
+				// Copia antes de retransmitir: HSendPacket reaproveita o NetBuffer.
+				uint8_t voice[1024];
+				memcpy(voice, NetBuffer, size);
+
+				// Packet server: o host repassa a voz de cada cliente aos demais clientes.
+				if (consoleplayer == Net_Arbitrator && clientNum != Net_Arbitrator)
 				{
-					const DVector3 pos = players[clientNum].mo->Pos();
-					x = static_cast<float>(pos.X);
-					y = static_cast<float>(pos.Y);
-					z = static_cast<float>(pos.Z);
+					for (auto client : NetworkClients)
+					{
+						if (client != clientNum && client != consoleplayer)
+							HSendPacket(client, size);
+					}
 				}
 
-				UZDoomVoip::OnRemotePacket(static_cast<uint8_t>(clientNum), &NetBuffer[1],
-					static_cast<uint32_t>(NetBufferLength - 1), x, y, z);
+				// Respeita os mutes locais e usa a posição do emissor (não do retransmissor).
+				if (!(MutedClients & ((uint64_t)1u << speaker)))
+				{
+					float x = 0.0f, y = 0.0f, z = 0.0f;
+					if (players[speaker].mo)
+					{
+						const DVector3 pos = players[speaker].mo->Pos();
+						x = static_cast<float>(pos.X);
+						y = static_cast<float>(pos.Y);
+						z = static_cast<float>(pos.Z);
+					}
+
+					UZDoomVoip::OnRemotePacket(static_cast<uint8_t>(speaker), &voice[2],
+						static_cast<uint32_t>(size - 2), x, y, z);
+				}
 			}
 
 			continue;
