@@ -47,6 +47,18 @@ void FHWModelRenderer::BeginDrawModel(FRenderStyle style, int smf_flags, const V
 {
 	state.SetDepthFunc(DF_LEqual);
 	state.EnableTexture(true);
+
+	// Sombra projetada (MODELDEF castshadow): preto translúcido, sem escrever profundidade.
+	shadowPass = (smf_flags & MDL_SHADOWPASS) != 0;
+	if (shadowPass)
+	{
+		savedStyle = state.GetRenderStyle();
+		savedColor = state.GetVertexColor();
+		savedDesat = state.GetDesaturation();
+		state.SetRenderStyle(STYLE_Translucent);
+		state.SetColor(0.f, 0.f, 0.f, ModelShadowPassAlpha);
+		state.SetDepthMask(false);
+	}
 	// [BB] In case the model should be rendered translucent, do back face culling.
 	// This solves a few of the problems caused by the lack of depth sorting.
 	// [Nash] Don't do back face culling if explicitly specified in MODELDEF
@@ -62,6 +74,13 @@ void FHWModelRenderer::BeginDrawModel(FRenderStyle style, int smf_flags, const V
 
 void FHWModelRenderer::EndDrawModel(FRenderStyle style, int smf_flags)
 {
+	if (shadowPass)
+	{
+		state.SetRenderStyle(savedStyle);
+		state.SetColor(savedColor.X, savedColor.Y, savedColor.Z, savedColor.W, int(savedDesat * 255.f + 0.5f));
+		state.SetDepthMask(true);
+		shadowPass = false;
+	}
 	state.SetBoneIndexBase(-1);
 	state.EnableModelMatrix(false);
 	state.SetDepthFunc(DF_Less);

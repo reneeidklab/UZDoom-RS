@@ -68,6 +68,14 @@ typedef struct WgpuRenderStateC {
   float clip_height[2];
   float clip_line[4];
   uint32_t blend;
+  /**
+   * Base de ossos (uBoneIndexBase). -1 = sem skinning.
+   */
+  int32_t bone_base;
+  /**
+   * Id do buffer de ossos na GPU (0 = nenhum).
+   */
+  uint32_t bone_buffer;
 } WgpuRenderStateC;
 
 #ifdef __cplusplus

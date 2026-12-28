@@ -21,6 +21,7 @@
 #include "v_2ddrawer.h"
 #include "v_video.h"
 #include "flatvertices.h"
+#include "hw_bonebuffer.h"
 #include "i_modelvertexbuffer.h"
 #include "hwrenderer/data/hw_skydome.h"
 #include "hw_lightbuffer.h"
@@ -136,6 +137,16 @@ void WgpuRenderState::SyncRenderState()
 
 	// Blend do render style (RenderStyle do GL), igual a ApplyBlendMode.
 	s.blend = PackBlend();
+
+	// Skinning: base de ossos do desenho (uBoneIndexBase) e o buffer de ossos deste frame.
+	// O BoneBuffer escreve no espelho da CPU, então o id é o da GPU do buffer atual.
+	s.bone_base = mBoneIndexBase;
+	s.bone_buffer = 0;
+	if (screen && screen->mBones)
+	{
+		if (auto* gpu = static_cast<WgpuDataBuffer*>(screen->mBones->GetBuffer()))
+			s.bone_buffer = gpu->GetGpuId();
+	}
 
 	// Recortes: faixa de translucidez (uClipSplit), plano de altura e linha de portal.
 	s.clip_split[0] = mClipSplit[0];

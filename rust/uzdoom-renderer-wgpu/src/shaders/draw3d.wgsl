@@ -24,6 +24,8 @@ struct FrameUniform {
 @group(1) @binding(1) var draw_sampler: sampler;
 // Buffer de luzes da engine (FLightBuffer): cabeçalho + 4 vec4 por luz.
 @group(2) @binding(0) var<storage, read> lights: array<vec4<f32>>;
+// Ossos do modelo (BoneBuffer da engine), só no pipeline de modelo. Equivale a bones[] do GL.
+@group(4) @binding(0) var<storage, read> bones: array<mat4x4<f32>>;
 
 struct In { @location(0) position: vec3<f32>, @location(1) uv: vec2<f32> };
 struct Out {
@@ -33,6 +35,8 @@ struct Out {
     @location(1) depth: f32,
     // Posição no mundo (pixelpos.xyz da GL), usada pelas luzes dinâmicas e pelos recortes.
     @location(2) wpos: vec3<f32>,
+    // Normal do vértice no mundo (só desenhos de modelo; ver viewpoint.alpha.z).
+    @location(3) normal: vec3<f32>,
 };
 
 fn transform_model(position: vec3<f32>, model: mat4x4<f32>) -> Out {
@@ -63,10 +67,63 @@ fn transform(position: vec3<f32>) -> Out {
     return o;
 }
 
-struct ModelIn { @location(4) m0: vec4<f32>, @location(5) m1: vec4<f32>, @location(6) m2: vec4<f32>, @location(7) m3: vec4<f32>, @location(0) position: vec3<f32>, @location(1) uv: vec2<f32>, @location(2) packed_normal: u32, @location(3) next_position: vec3<f32> };
+struct ModelIn {
+    @location(4) m0: vec4<f32>,
+    @location(5) m1: vec4<f32>,
+    @location(6) m2: vec4<f32>,
+    @location(7) m3: vec4<f32>,
+    @location(0) position: vec3<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) packed_normal: u32,
+    // Buffer 1 (binding de morph): posição e normal do próximo frame.
+    @location(3) next_position: vec3<f32>,
+    @location(10) next_packed_normal: u32,
+    // FModelVertex: boneselector (bytes 36..40) e boneweight (40..44).
+    @location(8) bone_selector: vec4<u32>,
+    @location(9) bone_weight: vec4<f32>,
+};
+
+// Normal empacotada como FModelVertex::SetNormal: x em 0..10, y em 10..20, z em 20..30, com escala 512.
+fn unpack_normal(p: u32) -> vec3<f32> {
+    let x = bitcast<i32>(p << 22u) >> 22u;
+    let y = bitcast<i32>(p << 12u) >> 22u;
+    let z = bitcast<i32>(p << 2u) >> 22u;
+    return vec3<f32>(f32(x), f32(y), f32(z)) / 512.0;
+}
 @vertex fn vs_model(v: ModelIn) -> Out {
-    var o = transform_model(v.position + (v.next_position - v.position) * viewpoint.alpha.y, mat4x4<f32>(v.m0, v.m1, v.m2, v.m3));
+    // Skinning (ApplyBones do GL): mistura das matrizes dos ossos pelos pesos normalizados.
+    var skinned = false;
+    var blend = mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    let wsum = v.bone_weight.x + v.bone_weight.y + v.bone_weight.z + v.bone_weight.w;
+    // flags.w carrega uBoneIndexBase (-1 = sem skinning).
+    let bone_base = i32(viewpoint.flags.w);
+    if (bone_base >= 0 && wsum > 0.0) {
+        let w = v.bone_weight / wsum;
+        let b = u32(bone_base);
+        blend = w.x * bones[b + v.bone_selector.x]
+            + w.y * bones[b + v.bone_selector.y]
+            + w.z * bones[b + v.bone_selector.z]
+            + w.w * bones[b + v.bone_selector.w];
+        skinned = true;
+    }
+
+    let t = viewpoint.alpha.y;
+    var pos = v.position;
+    var nrm = unpack_normal(v.packed_normal);
+    if (skinned) {
+        // Com ossos a normal só gira, sem morph (como o GL).
+        pos = (blend * vec4<f32>(v.position, 1.0)).xyz;
+        nrm = mat3x3<f32>(blend[0].xyz, blend[1].xyz, blend[2].xyz) * nrm;
+    } else {
+        nrm = mix(nrm, unpack_normal(v.next_packed_normal), t);
+    }
+
+    // Morph de posição: do ponto (já skinned) até o próximo frame, sem ossos (VERTEX2 do GL).
+    let morphed = pos + (v.next_position - pos) * t;
+    let model = mat4x4<f32>(v.m0, v.m1, v.m2, v.m3);
+    var o = transform_model(morphed, model);
     o.uv = v.uv;
+    o.normal = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz) * nrm;
     return o;
 }
 
@@ -141,6 +198,11 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     var normal = normalize(cross(dpdx(v.wpos), dpdy(v.wpos)));
     if (dot(normal, frame.camera.xyz - v.wpos) < 0.0) {
         normal = -normal;
+    }
+    // Desenhos de modelo usam a normal do vértice (sombreamento suave, como o GL).
+    // viewpoint.alpha.z = 1 nesses desenhos; mundo e sprites continuam com a derivada.
+    if (viewpoint.alpha.z > 0.5 && dot(v.normal, v.normal) > 1e-8) {
+        normal = normalize(v.normal);
     }
 
     let texel = textureSample(draw_texture, draw_sampler, v.uv);

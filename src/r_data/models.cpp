@@ -36,6 +36,7 @@
 #include "actorinlines.h"
 #include "v_video.h"
 #include "hw_bonebuffer.h"
+#include "hw_cvars.h"
 
 
 #ifdef _MSC_VER
@@ -43,12 +44,77 @@
 #endif
 
 CVAR(Bool, gl_interpolate_model_frames, true, CVAR_ARCHIVE)
+CVAR(Bool, models_shadows, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+CVAR(Float, models_shadows_yaw, 0.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+CVAR(Float, models_shadows_pitch, 60.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+float ModelShadowPassAlpha = MODEL_SHADOW_ALPHA;
 EXTERN_CVAR (Bool, r_drawvoxels)
 
 extern TDeletingArray<FVoxel *> Voxels;
 extern TDeletingArray<FVoxelDef *> VoxelDefs;
 
 void RenderFrameModels(FModelRenderer* renderer, FLevelLocals* Level, const FSpriteModelFrame *smf, const FState* curState, int curTics, double tic, FTranslationID translation, AActor* actor);
+
+// Planar projection along the light direction onto the plane y = planeY (Y is the vertical axis in GL world space).
+// The light direction comes from yaw/pitch in degrees; the light travels downwards (pitch > 0).
+static VSMatrix ShadowProjectionMatrix(double yawDeg, double pitchDeg, float planeY)
+{
+	const double yaw = yawDeg * M_PI / 180.0;
+	const double pitch = pitchDeg * M_PI / 180.0;
+	const double lx = cos(pitch) * cos(yaw);
+	const double ly = -sin(pitch);
+	const double lz = cos(pitch) * sin(yaw);
+	const float a = float(lx / ly);
+	const float b = float(lz / ly);
+	const float c = planeY;
+	const float e = MODEL_SHADOW_FLATTEN;
+	// x' = x - a*(y - c), z' = z - b*(y - c), y' = c (with a tiny y term so the matrix stays invertible).
+	// Column-major, the layout used by VSMatrix::mMatrix.
+	alignas(16) const float m[16] = {
+		1.f, 0.f, 0.f, 0.f,
+		-a, e, -b, 0.f,
+		0.f, 0.f, 1.f, 0.f,
+		a * c, c * (1.f - e), b * c, 1.f
+	};
+	VSMatrix result;
+	result.loadMatrix(m);
+	return result;
+}
+
+// Number of shadow passes: 1 with the hard filter, otherwise scaled from gl_shadowmap_quality (128..8192 -> 1..16).
+static int ModelShadowSampleCount()
+{
+	if (gl_shadowmap_filter <= 0)
+		return 1;
+	int n = gl_shadowmap_quality / 512;
+	if (n < 1) n = 1;
+	if (n > 16) n = 16;
+	return n;
+}
+
+// Direction of pass i: the centre direction plus a Vogel disk offset whose spread follows gl_shadowmap_filter.
+static void ModelShadowSampleDirection(int i, int samples, double &yaw, double &pitch)
+{
+	double spread;
+	switch (gl_shadowmap_filter)
+	{
+	case 1: spread = 2.0; break;
+	case 2: spread = 4.0; break;
+	case 3: spread = 6.0; break;
+	default: spread = 0.0; break;
+	}
+	yaw = models_shadows_yaw;
+	pitch = models_shadows_pitch;
+	if (samples > 1 && spread > 0.0)
+	{
+		const double r = sqrt((i + 0.5) / samples) * spread;
+		const double theta = i * 2.39996322972865332;
+		yaw += r * cos(theta);
+		pitch += r * sin(theta);
+	}
+	if (pitch < 5.0) pitch = 5.0;
+	if (pitch > 85.0) pitch = 85.0;
+}
 
 void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteModelFrame *smf, AActor *actor, double ticFrac)
 {
@@ -64,6 +130,25 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 	float scaleFactorY = scale.X * smf->yscale;
 	float scaleFactorZ = scale.Y * smf->zscale;
 	float orientation = scaleFactorX * scaleFactorY * scaleFactorZ;
+
+	if (models_shadows && (smf_flags & MDL_CASTSHADOW))
+	{
+		// Shadow pass: the model flattened onto the floor, drawn before the model itself.
+		const int shadowFlags = smf_flags | MDL_SHADOWPASS | MDL_DONTCULLBACKFACES;
+		const int samples = ModelShadowSampleCount();
+		// N stacked translucent passes add up to MODEL_SHADOW_ALPHA.
+		ModelShadowPassAlpha = 1.f - powf(1.f - MODEL_SHADOW_ALPHA, 1.f / samples);
+		for (int i = 0; i < samples; i++)
+		{
+			double yaw, pitch;
+			ModelShadowSampleDirection(i, samples, yaw, pitch);
+			VSMatrix shadowMatrix = ShadowProjectionMatrix(yaw, pitch, float(actor->floorz) + MODEL_SHADOW_LIFT);
+			shadowMatrix.multMatrix(objectToWorldMatrix);
+			renderer->BeginDrawModel(actor->RenderStyle, shadowFlags, shadowMatrix, orientation < 0);
+			RenderFrameModels(renderer, actor->Level, smf, actor->state, actor->tics, ticFrac, translation, actor);
+			renderer->EndDrawModel(actor->RenderStyle, shadowFlags);
+		}
+	}
 
 	renderer->BeginDrawModel(actor->RenderStyle, smf_flags, objectToWorldMatrix, orientation < 0);
 	RenderFrameModels(renderer, actor->Level, smf, actor->state, actor->tics, ticFrac, translation, actor);
@@ -1192,6 +1277,10 @@ void ParseModelDefLump(int Lump)
 				else if (sc.Compare("forcecullbackfaces"))
 				{
 					smf.flags |= MDL_FORCECULLBACKFACES;
+				}
+				else if (sc.Compare("castshadow"))
+				{
+					smf.flags |= MDL_CASTSHADOW;
 				}
 				else
 				{

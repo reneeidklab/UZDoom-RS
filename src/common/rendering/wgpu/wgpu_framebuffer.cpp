@@ -126,6 +126,14 @@ void WgpuRenderDevice::Update()
 		mLastHeight = h;
 	}
 	uzrs_wgpu_set_debug(r_wgpu_debug);
+
+	// O BoneBuffer escreve as matrizes direto no espelho da CPU (UploadBones, sem Map/Unmap).
+	// Sobe para a GPU só o trecho usado neste frame, antes de executar os comandos.
+	if (mBones)
+	{
+		if (IDataBuffer* bones = mBones->GetBuffer())
+			bones->Upload(0, (size_t)mBones->GetCurrentIndex() * 16 * sizeof(float));
+	}
 	const auto& box = mOutputLetterbox;
 	uzrs_wgpu_set_render_size(mContext, (uint32_t)GetWidth(), (uint32_t)GetHeight(),
 		box.left, box.top, (uint32_t)max(0, box.width), (uint32_t)max(0, box.height), ViewportLinearScale());

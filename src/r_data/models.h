@@ -56,7 +56,18 @@ enum
 	MDL_CORRECTPIXELSTRETCH			= 1<<13,	// ensure model does not distort with pixel stretch when pitch/roll is applied
 	MDL_FORCECULLBACKFACES			= 1<<14,
 	MDL_FIXROTATING					= 1<<15,
+	MDL_CASTSHADOW					= 1<<16,	// projected shadow on the floor (MODELDEF castshadow, CVAR models_shadows)
+	MDL_SHADOWPASS					= 1<<17,	// internal: the current draw is the shadow pass
 };
+
+// Shadow pass: colour and opacity of the projected shadow, and the flattening scale on the Y axis.
+constexpr float MODEL_SHADOW_ALPHA = 0.4f;
+constexpr float MODEL_SHADOW_FLATTEN = 0.0001f;
+// Lift above the floor so the shadow does not z-fight with the flat.
+constexpr float MODEL_SHADOW_LIFT = 0.5f;
+
+// Opacity of each shadow pass; set per pass by RenderModel so that the stacked passes add up to MODEL_SHADOW_ALPHA.
+extern float ModelShadowPassAlpha;
 
 FSpriteModelFrame * FindModelFrame(AActor * thing, int sprite, int frame, bool dropped);
 FSpriteModelFrame * FindModelFrame(const PClass * ti, bool is_decoupled, int sprite, int frame, bool dropped);

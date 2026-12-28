@@ -968,6 +968,9 @@ OptionMenu "VideoOptions" protected
 	Slider "$DSPLYMNU_FOV",                    fov,                    75.0, 120.0, 0.1, 1, "", 0, Gray, 1.0, "$VALFORMAT_DEGREES"
 	StaticText " "
 	Option "$DSPLYMNU_SPRITESHADOW",           r_actorspriteshadow,    SpriteShadowModes
+	Option "Model shadows",                   models_shadows,         OnOff
+	Slider "Shadow light yaw",                models_shadows_yaw,     0, 360, 5, 0
+	Slider "Shadow light pitch",              models_shadows_pitch,   5, 85, 1, 0
 	Option "$DSPLYMNU_CUSTOMINVERTMAP",        cl_customizeinvulmap,   OnOff
 	ColorPicker "$DSPLYMNU_CUSTOMINVERTC1",    cl_custominvulmapcolor1
 	ColorPicker "$DSPLYMNU_CUSTOMINVERTC2",    cl_custominvulmapcolor2

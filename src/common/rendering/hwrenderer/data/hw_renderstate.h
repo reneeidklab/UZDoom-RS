@@ -592,6 +592,10 @@ public:
 		mBoneIndexBase = index;
 	}
 
+	FRenderStyle GetRenderStyle() const { return mRenderStyle; }
+	FVector4 GetVertexColor() const { return mStreamData.uVertexColor; }
+	float GetDesaturation() const { return mStreamData.uDesaturationFactor; }
+
 	void SetRenderStyle(FRenderStyle rs)
 	{
 		mRenderStyle = rs;

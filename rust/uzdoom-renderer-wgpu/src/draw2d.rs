@@ -200,6 +200,10 @@ pub struct RenderState3D {
     pub blend: u32,
     pub next_vertex: i32,
     pub interpolation: f32,
+    /// Base de ossos (uBoneIndexBase): primeiro osso do desenho no buffer. -1 = sem skinning.
+    pub bone_base: i32,
+    /// Buffer de ossos da engine na GPU (0 = nenhum).
+    pub bone_buffer: u32,
 }
 
 impl Default for RenderState3D {
@@ -229,6 +233,8 @@ impl Default for RenderState3D {
             blend: DEFAULT_BLEND,
             next_vertex: -1,
             interpolation: 0.0,
+            bone_base: -1,
+            bone_buffer: 0,
         }
     }
 }
@@ -360,6 +366,13 @@ pub struct Renderer2D {
     /// Pipelines 3D criados sob demanda para cada combinação de estado.
     pipelines_3d: HashMap<PipeKey3D, wgpu::RenderPipeline>,
     pipeline_layout: wgpu::PipelineLayout,
+    /// Layout do pipeline de modelo: os quatro grupos do 2D/mundo mais o grupo 4 (ossos).
+    model_pipeline_layout: wgpu::PipelineLayout,
+    bone_layout: wgpu::BindGroupLayout,
+    /// Bind group de ossos vazio, usado quando o desenho não tem skinning.
+    dummy_bone_group: wgpu::BindGroup,
+    /// Bind group por buffer de ossos, mantido entre frames. Invalidado em resize e destroy.
+    bone_cache: HashMap<u32, wgpu::BindGroup>,
     world_shader: wgpu::ShaderModule,
     format: wgpu::TextureFormat,
     uniform_layout: wgpu::BindGroupLayout,
@@ -505,6 +518,28 @@ impl Renderer2D {
             immediate_size: 0,
         });
 
+        // Ossos (skinning do IQM): grupo 4, só no pipeline de modelo. O buffer é o BoneBuffer da engine.
+        let bone_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("UZDoom-RS Bone Layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let dummy_bones = make_buffer(device, BufferKind::Data, 64);
+        let dummy_bone_group = bone_group(device, &bone_layout, &dummy_bones);
+        let model_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("UZDoom-RS Model Pipeline Layout"),
+            bind_group_layouts: &[Some(&uniform_layout), Some(&texture_layout), Some(&light_layout), Some(&frame_layout), Some(&bone_layout)],
+            immediate_size: 0,
+        });
+
         let alpha_pipeline = make_pipeline(
             device,
             &shader,
@@ -557,6 +592,10 @@ impl Renderer2D {
             dummy_light_group,
             pipelines_3d: HashMap::new(),
             pipeline_layout,
+            model_pipeline_layout,
+            bone_layout,
+            dummy_bone_group,
+            bone_cache: HashMap::new(),
             world_shader,
             format,
             uniform_layout,
@@ -619,6 +658,7 @@ impl Renderer2D {
     /// quem chama reenvia os dados.
     pub fn resize_buffer(&mut self, device: &wgpu::Device, id: u32, size: u64) {
         self.light_cache.remove(&id);
+        self.bone_cache.remove(&id);
         if let Some(gpu) = self.buffers.get_mut(&id) {
             gpu.buffer = make_buffer(device, gpu.kind, size);
             gpu.size = size;
@@ -627,6 +667,7 @@ impl Renderer2D {
 
     pub fn destroy_buffer(&mut self, id: u32) {
         self.light_cache.remove(&id);
+        self.bone_cache.remove(&id);
         if let Some(gpu) = self.buffers.remove(&id) {
             self.retired_buffers.insert(id, gpu);
         }
@@ -782,7 +823,7 @@ impl Renderer2D {
             Kind3D::Model => make_model_pipeline(
                 device,
                 &self.world_shader,
-                &self.pipeline_layout,
+                &self.model_pipeline_layout,
                 self.format,
                 key,
             ),
@@ -854,6 +895,10 @@ impl Renderer2D {
                 draw[80..84].copy_from_slice(&st.light_level.to_ne_bytes());
                 draw[84..88].copy_from_slice(&(st.light_index as f32).to_ne_bytes());
                 draw[96..112].copy_from_slice(bytemuck::cast_slice(&st.vertex_color));
+                // alpha.z: 1 = desenho de modelo, que usa a normal do vértice (ver draw3d.wgsl).
+                draw[72..76].copy_from_slice(&(if command.model_vertex { 1.0f32 } else { 0.0f32 }).to_ne_bytes());
+                // flags.w: uBoneIndexBase (-1 = sem skinning).
+                draw[124..128].copy_from_slice(&(st.bone_base as f32).to_ne_bytes());
                 // flags: x = profundidade em 1.0; y, z = faixa de translucidez.
                 let depth_far = if st.depth_far { 1.0f32 } else { 0.0f32 };
                 draw[112..116].copy_from_slice(&depth_far.to_ne_bytes());
@@ -956,6 +1001,17 @@ impl Renderer2D {
                 if let Some(gpu) = self.buffers.get(&id) {
                     let group = light_group(device, &self.light_layout, &gpu.buffer);
                     self.light_cache.insert(id, group);
+                }
+            }
+        }
+
+        // Bind group dos ossos por buffer, mantido entre frames (como o de luzes).
+        for state in states.iter() {
+            let id = state.bone_buffer;
+            if id != 0 && !self.bone_cache.contains_key(&id) {
+                if let Some(gpu) = self.buffers.get(&id) {
+                    let group = bone_group(device, &self.bone_layout, &gpu.buffer);
+                    self.bone_cache.insert(id, group);
                 }
             }
         }
@@ -1080,6 +1136,15 @@ impl Renderer2D {
                 }
                 pass.set_bind_group(0, &self.uniform_bind_group,
                     &[(slot as u64 * self.uniform_stride) as u32]);
+                // Grupo 4 (ossos) só existe no pipeline de modelo. Sem skinning, usa o grupo vazio.
+                if command.model_vertex {
+                    let bones = if states[slot].bone_base >= 0 {
+                        self.bone_cache.get(&states[slot].bone_buffer).unwrap_or(&self.dummy_bone_group)
+                    } else {
+                        &self.dummy_bone_group
+                    };
+                    pass.set_bind_group(4, bones, &[]);
+                }
                 if last_frame != Some(frame_slots[slot]) {
                     pass.set_bind_group(3, &self.frame_groups[frame_slots[slot]], &[]);
                     last_frame = Some(frame_slots[slot]);
@@ -1128,6 +1193,7 @@ impl Renderer2D {
                             || c.scissor != command.scissor || c.blend != command.blend
                             || frame_slots[next_slot] != frame_slots[slot]
                             || states[next_slot].light_buffer != light_id
+                            || states[next_slot].bone_buffer != states[slot].bone_buffer
                             || states[next_slot].stencil_ref != states[slot].stencil_ref
                             || states[next_slot].next_vertex != states[slot].next_vertex
                             || pipe_key_for(c, &states[next_slot]) != pipeline_key.1.unwrap()
@@ -1432,6 +1498,21 @@ fn depth_stencil_for(key: PipeKey3D) -> wgpu::DepthStencilState {
     }
 }
 
+// Atributos do FModelVertex (44 bytes) no pipeline de modelo. Offsets conferidos com
+// FModelVertex e FModelVertexBuffer (hw_modelvertexbuffer.cpp).
+const MODEL_ATTRIBUTES: [wgpu::VertexAttribute; 5] = [
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 12, shader_location: 1 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 20, shader_location: 2 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint8x4, offset: 36, shader_location: 8 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Unorm8x4, offset: 40, shader_location: 9 },
+];
+// Buffer 1 (morph): posição e normal do próximo frame, na mesma stride de 44 bytes.
+const MODEL_MORPH_ATTRIBUTES: [wgpu::VertexAttribute; 2] = [
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 3 },
+    wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32, offset: 20, shader_location: 10 },
+];
+
 fn make_model_pipeline(
     device: &wgpu::Device,
     shader: &wgpu::ShaderModule,
@@ -1450,10 +1531,10 @@ fn make_model_pipeline(
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: 44,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32],
+                attributes: &MODEL_ATTRIBUTES,
             }), Some(wgpu::VertexBufferLayout {
                 array_stride: 44, step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &[wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 3 }],
+                attributes: &MODEL_MORPH_ATTRIBUTES,
             }), Some(wgpu::VertexBufferLayout {
                 array_stride: 64, step_mode: wgpu::VertexStepMode::Instance,
                 attributes: &wgpu::vertex_attr_array![4=>Float32x4,5=>Float32x4,6=>Float32x4,7=>Float32x4],
@@ -1650,6 +1731,18 @@ fn make_clear_pipeline(
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
         cache: None,
+    })
+}
+
+/// Bind group do buffer de ossos (storage read-only, grupo 4).
+fn bone_group(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, buffer: &wgpu::Buffer) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("UZDoom-RS Bone Bind Group"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
     })
 }
 

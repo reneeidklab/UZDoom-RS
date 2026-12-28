@@ -35,6 +35,11 @@ class FHWModelRenderer : public FModelRenderer
 	friend class FModelVertexBuffer;
 	int modellightindex = -1;
 	int boneIndexBase = -1;
+	// Shadow pass state: the render state of the actor is saved and restored around the shadow draw.
+	bool shadowPass = false;
+	FRenderStyle savedStyle;
+	FVector4 savedColor;
+	float savedDesat = 0.f;
 	HWDrawInfo *di;
 	FRenderState &state;
 public:

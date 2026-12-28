@@ -678,6 +678,10 @@ pub struct WgpuRenderStateC {
     pub clip_height: [f32; 2],
     pub clip_line: [f32; 4],
     pub blend: u32,
+    /// Base de ossos (uBoneIndexBase). -1 = sem skinning.
+    pub bone_base: i32,
+    /// Id do buffer de ossos na GPU (0 = nenhum).
+    pub bone_buffer: u32,
 }
 
 /// Registra uma limpeza de profundidade e/ou stencil no meio do frame.
@@ -721,6 +725,8 @@ pub extern "C" fn uzrs_set_render_state(ctx: *mut WgpuFfiContext, state: *const 
                 clip_height: s.clip_height,
                 clip_line: s.clip_line,
                 blend: s.blend,
+                bone_base: s.bone_base,
+                bone_buffer: s.bone_buffer,
                 ..RenderState3D::default()
             });
         }
