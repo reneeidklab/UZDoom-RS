@@ -259,6 +259,13 @@ struct _ native unsafe(internal)	// These are the global variables, the struct i
 	native readonly ui uint8 ConsoleState;
 }
 
+// Consultas de VoIP disponíveis em qualquer contexto de ZScript.
+struct Voip native
+{
+	native static double GetPlayerVoipVolume(int player);
+	native static bool GetPlayerVoipKeyHeld(int player);
+}
+
 struct System native
 {
 	native static void StopMusic();

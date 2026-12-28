@@ -23,7 +23,7 @@ use std::sync::Mutex;
 pub const PACKET_VERSION: u8 = 1;
 pub const HEADER_LEN: usize = 4;
 pub const MAX_FRAME_SAMPLES: usize = 960;
-pub const MAX_PACKET_SIZE: usize = HEADER_LEN + MAX_FRAME_SAMPLES;
+pub const MAX_PACKET_SIZE: usize = HEADER_LEN + 1 + MAX_FRAME_SAMPLES;
 
 const MIN_SAMPLE_RATE: u32 = 8_000;
 const MAX_SAMPLE_RATE: u32 = 48_000;
@@ -89,11 +89,12 @@ pub fn ulaw_to_linear(byte: u8) -> i16 {
     sample as i16
 }
 
-fn encode_packet(seq: u16, pcm: &[i16]) -> Vec<u8> {
-    let mut packet = Vec::with_capacity(HEADER_LEN + pcm.len());
+fn encode_packet(seq: u16, pcm: &[i16], level: f32) -> Vec<u8> {
+    let mut packet = Vec::with_capacity(HEADER_LEN + 1 + pcm.len());
     packet.push(PACKET_VERSION);
-    packet.push(0);
+    packet.push(1);
     packet.extend_from_slice(&seq.to_le_bytes());
+    packet.push((level.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
     packet.extend(pcm.iter().map(|&s| linear_to_ulaw(s)));
     packet
 }
@@ -108,6 +109,8 @@ struct Speaker {
     position: [f32; 3],
     last_seq: Option<u16>,
     gain: f32,
+    voice_level: f32,
+    talking: bool,
 }
 
 impl Default for Speaker {
@@ -117,6 +120,8 @@ impl Default for Speaker {
             position: [0.0; 3],
             last_seq: None,
             gain: 1.0,
+            voice_level: 0.0,
+            talking: false,
         }
     }
 }
@@ -225,7 +230,9 @@ impl VoipEngine {
         if st.outbox.len() >= MAX_OUTBOX_PACKETS {
             st.outbox.pop_front();
         }
-        st.outbox.push_back(encode_packet(seq, pcm));
+        let level = ((pcm.iter().map(|&s| (s as f64) * (s as f64)).sum::<f64>()
+            / pcm.len() as f64).sqrt() / 32768.0).clamp(0.0, 1.0);
+        st.outbox.push_back(encode_packet(seq, pcm, level as f32));
         true
     }
 
@@ -248,10 +255,10 @@ impl VoipEngine {
 
     /// Recebe um pacote de voz de um emissor remoto e o enfileira no jitter buffer.
     pub fn receive(&self, speaker_id: u8, data: &[u8], position: [f32; 3]) -> bool {
-        if data.len() <= HEADER_LEN || data[0] != PACKET_VERSION {
+        if data.len() <= HEADER_LEN + 1 || data[0] != PACKET_VERSION || data[1] & 1 == 0 {
             return false;
         }
-        let payload = &data[HEADER_LEN..];
+        let payload = &data[HEADER_LEN + 1..];
         if payload.len() > MAX_FRAME_SAMPLES {
             return false;
         }
@@ -265,6 +272,8 @@ impl VoipEngine {
 
         let speaker = st.speakers.entry(speaker_id).or_default();
         speaker.position = position;
+        speaker.talking = true;
+        speaker.voice_level = data[HEADER_LEN] as f32 / 255.0;
 
         if let Some(last) = speaker.last_seq {
             let diff = seq.wrapping_sub(last);
@@ -303,6 +312,14 @@ impl VoipEngine {
             Ok(st) => st.speakers.get(&speaker_id).map_or(1.0, |s| s.gain),
             Err(_) => 1.0,
         }
+    }
+
+    pub fn speaker_talking(&self, speaker_id: u8) -> bool {
+        self.inner.lock().ok().and_then(|st| st.speakers.get(&speaker_id).map(|s| s.talking)).unwrap_or(false)
+    }
+
+    pub fn speaker_voice_level(&self, speaker_id: u8) -> f32 {
+        self.inner.lock().ok().and_then(|st| st.speakers.get(&speaker_id).map(|s| s.voice_level)).unwrap_or(0.0)
     }
 
     pub fn remove_speaker(&self, speaker_id: u8) {
@@ -488,6 +505,16 @@ pub extern "C" fn uzrs_voip_get_speaker_gain(handle: *const c_void, speaker_id: 
         Some(engine) => engine.get_speaker_gain(speaker_id),
         None => 1.0,
     }
+}
+
+#[no_mangle]
+pub extern "C" fn uzrs_voip_speaker_talking(handle: *const c_void, speaker_id: u8) -> bool {
+    engine_ref(handle).is_some_and(|e| e.speaker_talking(speaker_id))
+}
+
+#[no_mangle]
+pub extern "C" fn uzrs_voip_speaker_voice_level(handle: *const c_void, speaker_id: u8) -> f32 {
+    engine_ref(handle).map_or(0.0, |e| e.speaker_voice_level(speaker_id))
 }
 
 // Testes: cargo test -p uzdoom-rs-voip

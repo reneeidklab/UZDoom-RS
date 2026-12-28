@@ -22,6 +22,7 @@
 #include "c_console.h"
 #include "c_cvars.h"
 #include "d_net.h"
+#include "playsim/d_player.h"
 #include "i_sound.h"
 #include "vm.h"
 
@@ -33,18 +34,58 @@ static int UZVoipIsTalking()
 
 static int UZVoipGetGain(int player)
 {
-    return static_cast<int>(UZDoomVoip::GetSpeakerGain(static_cast<uint8_t>(player)) * 100.0f + 0.5f);
+    return player >= 0 && player < MAXPLAYERS
+        ? static_cast<int>(UZDoomVoip::GetSpeakerGain(static_cast<uint8_t>(player)) * 100.0f + 0.5f) : 100;
+}
+
+static double UZVoipGetPlayerVolume(int player)
+{
+    return player >= 0 && player < MAXPLAYERS ? UZDoomVoip::GetSpeakerVoiceLevel(static_cast<uint8_t>(player)) : 0.0;
+}
+
+static int UZVoipGetPlayerKeyHeld(int player)
+{
+    return player >= 0 && player < MAXPLAYERS && UZDoomVoip::IsSpeakerTalking(static_cast<uint8_t>(player));
+}
+
+static int UZVoipCanMonsterHear(int player, double threshold)
+{
+    return player >= 0 && player < MAXPLAYERS && UZDoomVoip::IsSpeakerTalking(static_cast<uint8_t>(player))
+        && UZDoomVoip::GetSpeakerVoiceLevel(static_cast<uint8_t>(player)) >= threshold;
 }
 
 static void UZVoipSetGain(int player, int percent)
 {
-    UZDoomVoip::SetSpeakerGain(static_cast<uint8_t>(player), percent / 100.0f);
+    if (player >= 0 && player < MAXPLAYERS)
+        UZDoomVoip::SetSpeakerGain(static_cast<uint8_t>(player), percent / 100.0f);
 }
 
 DEFINE_ACTION_FUNCTION_NATIVE(_StatusBarCore, VoipIsTalking, UZVoipIsTalking)
 {
     PARAM_PROLOGUE;
     ACTION_RETURN_BOOL(UZVoipIsTalking());
+}
+
+DEFINE_ACTION_FUNCTION_NATIVE(_Voip, GetPlayerVoipVolume, UZVoipGetPlayerVolume)
+{
+    PARAM_PROLOGUE;
+    PARAM_INT(player);
+    ACTION_RETURN_FLOAT(UZVoipGetPlayerVolume(player));
+}
+
+DEFINE_ACTION_FUNCTION_NATIVE(_Voip, GetPlayerVoipKeyHeld, UZVoipGetPlayerKeyHeld)
+{
+    PARAM_PROLOGUE;
+    PARAM_INT(player);
+    ACTION_RETURN_BOOL(UZVoipGetPlayerKeyHeld(player));
+}
+
+DEFINE_ACTION_FUNCTION_NATIVE(_Actor, CanMonsterHearVoip, UZVoipCanMonsterHear)
+{
+    PARAM_PROLOGUE;
+    PARAM_INT(player);
+    PARAM_FLOAT(threshold);
+    ACTION_RETURN_BOOL(UZVoipCanMonsterHear(player, threshold));
 }
 
 DEFINE_ACTION_FUNCTION_NATIVE(_StatusBarCore, VoipGetGain, UZVoipGetGain)
@@ -384,6 +425,16 @@ namespace UZDoomVoip
     float GetSpeakerGain(uint8_t speakerId)
     {
         return g_engine ? uzrs_voip_get_speaker_gain(g_engine, speakerId) : 1.0f;
+    }
+
+    bool IsSpeakerTalking(uint8_t speakerId)
+    {
+        return g_engine && uzrs_voip_speaker_talking(g_engine, speakerId);
+    }
+
+    float GetSpeakerVoiceLevel(uint8_t speakerId)
+    {
+        return g_engine ? uzrs_voip_speaker_voice_level(g_engine, speakerId) : 0.0f;
     }
 
     bool IsTalking()

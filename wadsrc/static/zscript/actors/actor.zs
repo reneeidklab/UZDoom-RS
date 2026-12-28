@@ -171,6 +171,7 @@ class AnimationLayer native final
 
 class Actor : Thinker native
 {
+	native bool CanMonsterHearVoip(int player, double threshold);
 	const DEFAULT_HEALTH = 1000;
 	const ONFLOORZ = -2147483648.0;
 	const ONCEILINGZ = 2147483647.0;
