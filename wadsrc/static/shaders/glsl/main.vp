@@ -36,11 +36,13 @@ void main()
 	parmPosition = bones.Position;
 
 	#ifndef SIMPLE
-		vec4 worldcoord = ModelMatrix * mix(parmPosition, aVertex2, uInterpolationFactor);
+		vec4 worldcoord4 = ModelMatrix * mix(parmPosition, aVertex2, uInterpolationFactor);
 	#else
-		vec4 worldcoord = ModelMatrix * parmPosition;
+		vec4 worldcoord4 = ModelMatrix * parmPosition;
 	#endif
 
+	float safeW = abs(worldcoord4.w) < 0.000001 ? (worldcoord4.w < 0.0 ? -0.000001 : 0.000001) : worldcoord4.w;
+	vec4 worldcoord = vec4(worldcoord4.xyz / safeW, 1.0);
 	vec4 eyeCoordPos = ViewMatrix * worldcoord;
 
 	#ifdef HAS_UNIFORM_VERTEX_DATA
@@ -97,7 +99,7 @@ void main()
 		vTexCoord = TextureMatrix * vec4(parmTexCoord, 0.0, 1.0);
 	#endif
 
-	gl_Position = ProjectionMatrix * eyeCoordPos;
+	gl_Position = ProjectionMatrix * ViewMatrix * worldcoord4;
 
 	#ifdef VULKAN_COORDINATE_SYSTEM
 	gl_Position.z = (gl_Position.z + gl_Position.w) / 2.0;

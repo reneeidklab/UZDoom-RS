@@ -43,6 +43,7 @@ class FHWModelRenderer : public FModelRenderer
 	int savedLightIndex = -1;
 	FVector4 savedDynLight;
 	bool savedFog = false;
+	int savedTextureMode = 0;
 	HWDrawInfo *di;
 	FRenderState &state;
 public:

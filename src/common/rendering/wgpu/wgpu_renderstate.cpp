@@ -105,7 +105,7 @@ void WgpuRenderState::SyncRenderState()
 	}
 
 	// Nível de luz do setor (SetSoftLightLevel); -1 = sem luz de setor.
-	s.light_level = mLightParms[3];
+	s.light_level = mTextureMode == TM_STENCIL ? -2.f : mLightParms[3];
 	s.glob_vis = mGlobVis;
 	s.pal_light = (uint32_t)mPalLightLevels;
 	s.vertex_color[0] = mStreamData.uVertexColor.X;

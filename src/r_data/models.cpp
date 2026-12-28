@@ -39,6 +39,7 @@
 #include "hw_cvars.h"
 #include <algorithm>
 #include <vector>
+#include "a_dynlight.h"
 
 
 #ifdef _MSC_VER
@@ -50,6 +51,7 @@ CVAR(Bool, models_shadows, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Float, models_shadows_yaw, 0.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 CVAR(Float, models_shadows_pitch, 60.f, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
 float ModelShadowPassAlpha = MODEL_SHADOW_ALPHA;
+
 EXTERN_CVAR (Bool, r_drawvoxels)
 
 extern TDeletingArray<FVoxel *> Voxels;
@@ -57,15 +59,13 @@ extern TDeletingArray<FVoxelDef *> VoxelDefs;
 
 void RenderFrameModels(FModelRenderer* renderer, FLevelLocals* Level, const FSpriteModelFrame *smf, const FState* curState, int curTics, double tic, FTranslationID translation, AActor* actor);
 
-// Planar projection along the light direction onto the plane y = planeY (Y is the vertical axis in GL world space).
-// The light direction comes from yaw/pitch in degrees; the light travels downwards (pitch > 0).
-static VSMatrix ShadowProjectionMatrix(double yawDeg, double pitchDeg, float planeY)
+// Planar projection along the direction dir onto the plane y = planeY (Y is the vertical axis in GL world space).
+// dir points from the light to the object and must go downwards (dir.Y < 0).
+static VSMatrix ShadowProjectionMatrix(const DVector3 &dir, float planeY)
 {
-	const double yaw = yawDeg * M_PI / 180.0;
-	const double pitch = pitchDeg * M_PI / 180.0;
-	const double lx = cos(pitch) * cos(yaw);
-	const double ly = -sin(pitch);
-	const double lz = cos(pitch) * sin(yaw);
+	const double lx = dir.X;
+	const double ly = dir.Y;
+	const double lz = dir.Z;
 	const float a = float(lx / ly);
 	const float b = float(lz / ly);
 	const float c = planeY;
@@ -126,39 +126,171 @@ static void ModelShadowPlanes(FLevelLocals *Level, double actorZ, double fallbac
 		out.push_back(h.empty() ? fallback : h[0]);
 }
 
-// Number of shadow passes: 1 with the hard filter, otherwise scaled from gl_shadowmap_quality (128..8192 -> 1..16).
+// Bound projected model draws independently of shadow map texture resolution.
 static int ModelShadowSampleCount()
 {
 	if (gl_shadowmap_filter <= 0)
 		return 1;
-	int n = gl_shadowmap_quality / 512;
-	if (n < 8) n = 8;
-	if (n > 16) n = 16;
-	return n;
+	return 2 + 2 * std::min(int(gl_shadowmap_filter), 3);
 }
 
-// Direction of pass i: the centre direction plus a Vogel disk offset whose spread follows gl_shadowmap_filter.
-static void ModelShadowSampleDirection(int i, int samples, double &yaw, double &pitch)
+// Point light shadow: projection from the light position onto the plane y = planeY (GL world, Y up).
+// Projective matrix (M = dot * I - L * P^T, P = (0, 1, 0, -planeY)): the homogeneous divide is done by the shaders.
+static VSMatrix ShadowPointProjectionMatrix(const DVector3 &light, float planeY)
 {
-	double spread;
+	const double lx = light.X, ly = light.Y, lz = light.Z, c = planeY;
+	const float dot = float(ly - c);
+	// Column-major, the layout used by VSMatrix::mMatrix.
+	alignas(16) const float m[16] = {
+		dot, 0.f, 0.f, 0.f,
+		float(-lx), float(dot - ly + MODEL_SHADOW_FLATTEN * (1.0 + c)), float(-lz), -1.f,
+		0.f, 0.f, dot, 0.f,
+		float(c * lx), float(c * ly * (1.0 - MODEL_SHADOW_FLATTEN)), float(c * lz), float(dot + c)
+	};
+	VSMatrix result;
+	result.loadMatrix(m);
+	return result;
+}
+
+// Direction of a shadow pass: the centre direction tilted by a Vogel disk offset whose spread follows gl_shadowmap_filter.
+// The projection divides by dir.Y only through ratios, so the vector does not need to be normalised.
+static DVector3 ModelShadowSampleDir(const DVector3 &centre, int i, int samples)
+{
+	double spreadDeg = 0.0;
 	switch (gl_shadowmap_filter)
 	{
-	case 1: spread = 2.0; break;
-	case 2: spread = 4.0; break;
-	case 3: spread = 6.0; break;
-	default: spread = 0.0; break;
+	case 1: spreadDeg = 2.0; break;
+	case 2: spreadDeg = 4.0; break;
+	case 3: spreadDeg = 6.0; break;
+	default: spreadDeg = 0.0; break;
 	}
-	yaw = models_shadows_yaw;
-	pitch = models_shadows_pitch;
-	if (samples > 1 && spread > 0.0)
+	if (samples <= 1 || spreadDeg <= 0.0)
+		return centre;
+
+	const double len = sqrt(centre.X * centre.X + centre.Y * centre.Y + centre.Z * centre.Z);
+	const DVector3 n(centre.X / len, centre.Y / len, centre.Z / len);
+	// Orthonormal basis (u, v) around n.
+	const DVector3 a = fabs(n.Y) < 0.9 ? DVector3(0.0, 1.0, 0.0) : DVector3(1.0, 0.0, 0.0);
+	DVector3 u(a.Y * n.Z - a.Z * n.Y, a.Z * n.X - a.X * n.Z, a.X * n.Y - a.Y * n.X);
+	const double ul = sqrt(u.X * u.X + u.Y * u.Y + u.Z * u.Z);
+	u = DVector3(u.X / ul, u.Y / ul, u.Z / ul);
+	const DVector3 v(n.Y * u.Z - n.Z * u.Y, n.Z * u.X - n.X * u.Z, n.X * u.Y - n.Y * u.X);
+
+	const double r = sqrt((i + 0.5) / samples) * tan(spreadDeg * M_PI / 180.0);
+	const double theta = i * 2.39996322972865332;
+	const double c = cos(theta) * r;
+	const double s = sin(theta) * r;
+	const DVector3 d(n.X + u.X * c + v.X * s, n.Y + u.Y * c + v.Y * s, n.Z + u.Z * c + v.Z * s);
+	// Never let a tilted pass point upwards (it would not reach the floor).
+	return d.Y < -1e-4 ? d : n;
+}
+
+static double ModelShadowSpreadDeg()
+{
+	switch (gl_shadowmap_filter)
 	{
-		const double r = sqrt((i + 0.5) / samples) * spread;
-		const double theta = i * 2.39996322972865332;
-		yaw += r * cos(theta);
-		pitch += r * sin(theta);
+	case 1: return 2.0;
+	case 2: return 4.0;
+	case 3: return 6.0;
+	default: return 0.0;
 	}
-	if (pitch < 5.0) pitch = 5.0;
-	if (pitch > 85.0) pitch = 85.0;
+}
+
+// Orthonormal basis (u, v) around the unit vector n.
+static void ModelShadowBasis(const DVector3 &n, DVector3 &u, DVector3 &v)
+{
+	const DVector3 a = fabs(n.Y) < 0.9 ? DVector3(0.0, 1.0, 0.0) : DVector3(1.0, 0.0, 0.0);
+	u = DVector3(a.Y * n.Z - a.Z * n.Y, a.Z * n.X - a.X * n.Z, a.X * n.Y - a.Y * n.X);
+	const double ul = sqrt(u.X * u.X + u.Y * u.Y + u.Z * u.Z);
+	u = DVector3(u.X / ul, u.Y / ul, u.Z / ul);
+	v = DVector3(n.Y * u.Z - n.Z * u.Y, n.Z * u.X - n.X * u.Z, n.X * u.Y - n.Y * u.X);
+}
+
+// Shadow source of a model.
+struct ModelShadowInfo
+{
+	bool point = false;	// true: projection from the light position; false: parallel projection along dir
+	DVector3 pos;		// point light position (GL world space)
+	DVector3 dir;		// parallel direction (GL world space, pointing downwards)
+	double dist = 0.0;	// distance from that light to the actor
+	float light[3] = { 0.f, 0.f, 0.f };
+};
+
+// Light position of pass i for a point light: the light jittered in a disk perpendicular to the light->actor axis.
+// The spread is an angle (gl_shadowmap_filter), so the penumbra widens with the distance from the light.
+static DVector3 ModelShadowSampleLight(const ModelShadowInfo &s, int i, int samples, const DVector3 &actorGL)
+{
+	const double spreadDeg = ModelShadowSpreadDeg();
+	if (samples <= 1 || spreadDeg <= 0.0)
+		return s.pos;
+	DVector3 axis(actorGL.X - s.pos.X, actorGL.Y - s.pos.Y, actorGL.Z - s.pos.Z);
+	const double len = sqrt(axis.X * axis.X + axis.Y * axis.Y + axis.Z * axis.Z);
+	if (len < 1e-6)
+		return s.pos;
+	const DVector3 n(axis.X / len, axis.Y / len, axis.Z / len);
+	DVector3 u, v;
+	ModelShadowBasis(n, u, v);
+	const double r = sqrt((i + 0.5) / samples) * tan(spreadDeg * M_PI / 180.0) * s.dist;
+	const double theta = i * 2.39996322972865332;
+	const double c = cos(theta) * r;
+	const double sn = sin(theta) * r;
+	return DVector3(s.pos.X + u.X * c + v.X * sn, s.pos.Y + u.Y * c + v.Y * sn, s.pos.Z + u.Z * c + v.Z * sn);
+}
+
+// Shadow source of an actor. Each active dynamic light that reaches the actor fades the shadow (lit);
+// the nearest active light above the actor is the source of the projection. Without any, the CVAR direction is used.
+static ModelShadowInfo ComputeModelShadow(FLevelLocals *Level, AActor *actor)
+{
+	ModelShadowInfo info;
+	const DVector3 apos = actor->Pos();
+	FDynamicLight *best = nullptr;
+	double bestDist2 = 1e300;
+	const DVector3 floorpos(apos.X, apos.Y, actor->floorz);
+	if (Level != nullptr)
+	{
+		for (FDynamicLight *l = Level->lights; l != nullptr; l = l->next)
+		{
+			if (!l->IsActive() || !l->ShouldLightActor(actor))
+				continue;
+			if (l->IsSubtractive())
+				continue;
+			const DVector3 d = apos - l->Pos;	// light -> actor, in Doom coordinates (Z is up)
+			const double dist2 = d.LengthSquared();
+			const double r = l->GetRadius();
+			if (r <= 0.0)
+				continue;
+			const double floorDist = (floorpos - l->Pos).Length();
+			if (floorDist < r && !l->IsSpot())
+			{
+				const float strength = float(1.0 - floorDist / r) * float(l->GetLightDefIntensity()) * (l->IsAdditive() ? 0.2f : 1.f);
+				info.light[0] += l->GetRed() / 255.f * strength;
+				info.light[1] += l->GetGreen() / 255.f * strength;
+				info.light[2] += l->GetBlue() / 255.f * strength;
+			}
+			if (dist2 >= r * r || l->Z() <= apos.Z + actor->Height)
+				continue;	// this light is below the actor
+			if (dist2 < bestDist2)
+			{
+				bestDist2 = dist2;
+				best = l;
+			}
+		}
+	}
+	for (float &channel : info.light)
+		channel = std::max(0.f, std::min(channel, 0.8f));
+	if (best != nullptr)
+	{
+		info.point = true;
+		info.pos = DVector3(best->Pos.X, best->Pos.Z, best->Pos.Y);	// Doom (x, y, z) -> GL world (x, z, y)
+		info.dist = sqrt(bestDist2);
+	}
+	else
+	{
+		const double yaw = models_shadows_yaw * M_PI / 180.0;
+		const double pitch = std::max(5.0, std::min(85.0, double(models_shadows_pitch))) * M_PI / 180.0;
+		info.dir = DVector3(cos(pitch) * cos(yaw), -sin(pitch), cos(pitch) * sin(yaw));
+	}
+	return info;
 }
 
 // Normalised weight of pass i (Gaussian in the Vogel disk radius, heavier at the centre of the light direction).
@@ -192,21 +324,39 @@ void RenderModel(FModelRenderer *renderer, float x, float y, float z, FSpriteMod
 	float scaleFactorZ = scale.Y * smf->zscale;
 	float orientation = scaleFactorX * scaleFactorY * scaleFactorZ;
 
-	if (models_shadows && (smf_flags & MDL_CASTSHADOW))
+	if (models_shadows && !(smf_flags & MDL_DONTCASTSHADOW))
 	{
+		const ModelShadowInfo shadow = ComputeModelShadow(actor->Level, actor);
+		const DVector3 actorGL(actor->X(), actor->Z(), actor->Y());
+
 		// Shadow pass: the model flattened onto the floor, drawn before the model itself.
 		const int shadowFlags = smf_flags | MDL_SHADOWPASS | MDL_DONTCULLBACKFACES;
 		const int samples = ModelShadowSampleCount();
+		float illumination = std::max(shadow.light[0], std::max(shadow.light[1], shadow.light[2])) / 0.8f;
+		illumination = illumination * illumination * (3.f - 2.f * illumination);
+		float passAlpha[8];
+		for (int i = 0; i < samples; ++i)
+			passAlpha[i] = 1.f - powf(1.f - MODEL_SHADOW_ALPHA * (1.f - illumination), float(ModelShadowSampleWeight(i, samples)));
 		// Per-pass alpha comes from the weight of each pass, set inside the loop.
 		std::vector<double> planes;
 		ModelShadowPlanes(actor->Level, actor->Z(), actor->floorz, planes);
 		for (double planeZ : planes)
 		for (int i = 0; i < samples; i++)
 		{
-			double yaw, pitch;
-			ModelShadowSampleDirection(i, samples, yaw, pitch);
-			ModelShadowPassAlpha = 1.f - powf(1.f - MODEL_SHADOW_ALPHA, float(ModelShadowSampleWeight(i, samples)));
-			VSMatrix shadowMatrix = ShadowProjectionMatrix(yaw, pitch, float(planeZ) + MODEL_SHADOW_LIFT);
+			// Keep opacity stable as lights change the shadow color.
+			ModelShadowPassAlpha = passAlpha[i];
+			VSMatrix shadowMatrix;
+			if (shadow.point)
+			{
+				const DVector3 lightGL = ModelShadowSampleLight(shadow, i, samples, actorGL);
+				if (lightGL.Y <= planeZ + MODEL_SHADOW_LIFT)
+					continue;	// the light is below this plane: no shadow here
+				shadowMatrix = ShadowPointProjectionMatrix(lightGL, float(planeZ) + MODEL_SHADOW_LIFT);
+			}
+			else
+			{
+				shadowMatrix = ShadowProjectionMatrix(ModelShadowSampleDir(shadow.dir, i, samples), float(planeZ) + MODEL_SHADOW_LIFT);
+			}
 			shadowMatrix.multMatrix(objectToWorldMatrix);
 			renderer->BeginDrawModel(actor->RenderStyle, shadowFlags, shadowMatrix, orientation < 0);
 			RenderFrameModels(renderer, actor->Level, smf, actor->state, actor->tics, ticFrac, translation, actor);
@@ -1343,8 +1493,12 @@ void ParseModelDefLump(int Lump)
 					smf.flags |= MDL_FORCECULLBACKFACES;
 				}
 				else if (sc.Compare("castshadow"))
+			{
+				smf.flags &= ~MDL_DONTCASTSHADOW;
+			}
+			else if (sc.Compare("dontcastshadow"))
 				{
-					smf.flags |= MDL_CASTSHADOW;
+					smf.flags |= MDL_DONTCASTSHADOW;
 				}
 				else
 				{

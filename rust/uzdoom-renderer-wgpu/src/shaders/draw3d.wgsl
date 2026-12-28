@@ -41,8 +41,11 @@ struct Out {
 
 fn transform_model(position: vec3<f32>, model: mat4x4<f32>) -> Out {
     var o: Out;
-    let world = model * vec4<f32>(position, 1.0);
-    let eye = frame.view * world;
+    // Divisão homogênea: matrizes projetivas (sombra de luz pontual) precisam dela; as afins ficam com w = 1.
+    let world4 = model * vec4<f32>(position, 1.0);
+    let safe_w = select(-max(abs(world4.w), 0.000001), max(abs(world4.w), 0.000001), world4.w >= 0.0);
+    let world = vec4<f32>(world4.xyz / safe_w, 1.0);
+    let eye = frame.view * world4;
     let clip = frame.projection * eye;
     // UZDoom's matrices use OpenGL NDC depth (-1..1); WGPU uses (0..1).
     // Convert after projection, before rasterization/depth testing.
@@ -52,7 +55,7 @@ fn transform_model(position: vec3<f32>, model: mat4x4<f32>) -> Out {
         z = clip.w;
     }
     o.position = vec4<f32>(clip.x, clip.y, z, clip.w);
-    o.depth = -eye.z;
+    o.depth = -eye.z / max(abs(world4.w), 0.000001);
     o.wpos = world.xyz;
     return o;
 }
@@ -258,7 +261,8 @@ fn light_contribution(i: u32, pos: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
     }
 
     // Modo padrão da GL: base x clamp(cor + dinâmicas, 0, 1.4); depois aditivas com clamp em 1.
-    var frag = texel.rgb * clamp(lightcol + dyn, vec3<f32>(0.0), vec3<f32>(1.4));
+    let base = select(texel.rgb, vec3<f32>(1.0), viewpoint.light.x == -2.0);
+    var frag = base * clamp(lightcol + dyn, vec3<f32>(0.0), vec3<f32>(1.4));
     frag = clamp(frag + addl, vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(frag, texel.a * viewpoint.vcolor.a);
 }

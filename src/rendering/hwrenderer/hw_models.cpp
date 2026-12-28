@@ -53,12 +53,14 @@ void FHWModelRenderer::BeginDrawModel(FRenderStyle style, int smf_flags, const V
 	if (shadowPass)
 	{
 		savedStyle = state.GetRenderStyle();
+		savedTextureMode = state.GetTextureMode();
+		state.SetTextureMode(TM_STENCIL);
 		savedColor = state.GetVertexColor();
 		savedDesat = state.GetDesaturation();
 		state.SetRenderStyle(STYLE_Translucent);
 		state.SetColor(0.f, 0.f, 0.f, ModelShadowPassAlpha);
 		state.SetDepthMask(false);
-		// Sombra escura: sem luz dinâmica, sem luz indexada e sem névoa, senão a cor preta ganha tinta.
+		// The shadow color already includes the sampled lights.
 		savedLightIndex = modellightindex;
 		modellightindex = -1;
 		savedDynLight = state.GetDynLight();
@@ -84,6 +86,7 @@ void FHWModelRenderer::EndDrawModel(FRenderStyle style, int smf_flags)
 	if (shadowPass)
 	{
 		state.SetRenderStyle(savedStyle);
+		state.SetTextureMode(savedTextureMode);
 		state.SetColor(savedColor.X, savedColor.Y, savedColor.Z, savedColor.W, int(savedDesat * 255.f + 0.5f));
 		state.SetDepthMask(true);
 		modellightindex = savedLightIndex;
