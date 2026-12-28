@@ -6,6 +6,7 @@ members = [
     "uzdoom-renderer",
     "uzdoom-renderer-wgpu",
     "uzdoom-voip",
+    "uzdoom-p2p",
 ]
 
 [workspace.dependencies]

@@ -19,8 +19,11 @@
 
 #include "uzdoom_rs.h"
 #include "voip/uzdoom_voip.h"
+#include "p2p/uzdoom_p2p.h"
 
 #include <stddef.h>
+#include <deque>
+#include <vector>
 
 #define __STDC_FORMAT_MACROS
 #include <inttypes.h>
@@ -129,8 +132,7 @@ static int			StabilityTics[STABILITYTICS] = {};
 // playback as it means in the world running code itself all player commands are built the exact same way
 // instead of having to rely on pulling from the correct local buffers. It also ensures all commands are
 // executed over the net at the exact same tick.
-static size_t	LocalNetBufferSize = 0;
-static uint8_t	LocalNetBuffer[MAX_MSGLEN] = {};
+static std::deque<std::vector<uint8_t>> LocalNetPackets;
 
 static uint8_t	CurrentLobbyID = 0u;	// Ignore commands not from this lobby (useful when transitioning levels).
 static int		LastGameUpdate = 0;		// Track the last time the game actually ran the world.
@@ -167,10 +169,10 @@ extern	bool	 advancedemo;
 CVAR(Bool, vid_dontdowait, false, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 CVAR(Bool, vid_lowerinbackground, true, CVAR_ARCHIVE|CVAR_GLOBALCONFIG)
 
-CVAR(Bool, net_ticbalance, true, CVAR_SERVERINFO | CVAR_NOSAVE)
+CVAR(Bool, net_ticbalance, false, CVAR_SERVERINFO | CVAR_NOSAVE)
 CVAR(Bool, net_extratic, false, CVAR_SERVERINFO | CVAR_NOSAVE)
 CVAR(Bool, net_limitsaves, true, CVAR_SERVERINFO | CVAR_NOSAVE)
-CVAR(Bool, net_repeatableactioncooldown, true, CVAR_SERVERINFO | CVAR_NOSAVE)
+CVAR(Bool, net_repeatableactioncooldown, false, CVAR_SERVERINFO | CVAR_NOSAVE)
 CVAR(Bool, net_limitconversations, false, CVAR_SERVERINFO | CVAR_NOSAVE)
 CUSTOM_CVAR(Int, net_disablepause, 0, CVAR_SERVERINFO | CVAR_NOSAVE)
 {
@@ -396,7 +398,7 @@ void Net_ClearBuffers()
 	RemoteClient = -1;
 	MaxClients = TicDup = 1u;
 	consoleplayer = 0;
-	LocalNetBufferSize = 0u;
+	LocalNetPackets.clear();
 	Net_Arbitrator = 0;
 
 	LagState = LAG_NONE;
@@ -666,8 +668,7 @@ static void HSendPacket(int client, size_t size)
 	NetBufferLength = size;
 	if (client == consoleplayer)
 	{
-		memcpy(LocalNetBuffer, NetBuffer, size);
-		LocalNetBufferSize = size;
+		LocalNetPackets.emplace_back(NetBuffer, NetBuffer + size);
 		return;
 	}
 
@@ -684,12 +685,13 @@ static bool HGetPacket()
 	if (demoplayback)
 		return false;
 
-	if (LocalNetBufferSize)
+	if (!LocalNetPackets.empty())
 	{
-		memcpy(NetBuffer, LocalNetBuffer, LocalNetBufferSize);
-		NetBufferLength = LocalNetBufferSize;
+		auto packet = std::move(LocalNetPackets.front());
+		LocalNetPackets.pop_front();
+		memcpy(NetBuffer, packet.data(), packet.size());
+		NetBufferLength = packet.size();
 		RemoteClient = consoleplayer;
-		LocalNetBufferSize = 0u;
 		return true;
 	}
 
@@ -943,6 +945,11 @@ static void GetPackets()
 					delay = (NetBuffer[2] << 8) | NetBuffer[3];
 
 				CheckLevelStart(clientNum, delay);
+			}
+			else
+			{
+				DPrintf(DMSG_WARNING, "Ignored level-ready ACK from client %d: lobby %u, expected %u\n",
+					clientNum, static_cast<unsigned>(NetBuffer[1]), static_cast<unsigned>(CurrentLobbyID));
 			}
 
 			continue;
@@ -1394,6 +1401,9 @@ void NetUpdate(int tics)
 {
 	GetPackets();
 
+	// P2P netmode 2: avança o handshake e lê pacotes do transporte Rust (a cada quadro).
+	UZDoomP2P::Tick();
+
 	// VoIP: atualiza o ouvinte (jogador local) e processa captura/envio de voz.
 	// Fica fora da montagem dos tics, como os pacotes de latência.
 	if (netgame && !demoplayback)
@@ -1586,7 +1596,10 @@ void NetUpdate(int tics)
 	int quitters = 0;
 	int quitNums[MAXPLAYERS];
 	int players = 1u;
-	int maxCommands = MAXSENDTICS;
+	// Keep batches small so network events from many tics cannot overflow the
+	// fixed packet buffer. Guests need this too: their packets otherwise bundle
+	// up to MAXSENDTICS tics at once.
+	constexpr int maxCommands = 2;
 	if (consoleplayer == Net_Arbitrator)
 	{
 		// Ensure the host only sends out available tics when ready instead of constantly shotgunning
@@ -1612,23 +1625,6 @@ void NetUpdate(int tics)
 
 		endSequence = lowestSeq + 1;
 
-		// To avoid fragmenting, split up commands into groups of 16p with only 2 commands per packet.
-		// If the average packet size with 16p is ~500b, this gives up to ~1000b per packet of data
-		// with some leeway for network events and UDP header data. Most routers have an MTU of 1500b.
-		// If player count is < 16, scale the number of commands by 1 per every 4 less players.
-		// If player count is < 8, scale the number of commands by 1 per every 1 less player.
-		// If player count is < 4, scale the number of commands by 4 per every 1 less player.
-		constexpr size_t MaxTicsPerPacket = 2u;
-		if (players > 1)
-		{
-			maxCommands = MaxTicsPerPacket;
-			if (players >= MaxPlayersPerPacket / 2 && players < MaxPlayersPerPacket)
-				maxCommands = MaxTicsPerPacket + (MaxPlayersPerPacket - players) / 4;
-			else if (players >= MaxPlayersPerPacket / 4 && players < MaxPlayersPerPacket / 2)
-				maxCommands = MaxPlayersPerPacket / 4 + MaxPlayersPerPacket / 2 - players;
-			else if (players < MaxPlayersPerPacket / 4)
-				maxCommands = MaxPlayersPerPacket / 2 + (MaxPlayersPerPacket / 4 - players) * 4;
-		}
 	}
 
 	const bool resendOnly = startSequence == endSequence && (ClientTic % TicDup);
@@ -1701,7 +1697,7 @@ void NetUpdate(int tics)
 			ran = clamp<int>(CurrentConsistency - baseConsistency, 0, MAXSENDTICS);
 
 		int ticLoops = static_cast<int>(ceil(max<double>(numTics, ran) / maxCommands));
-		if (isSelf || !ticLoops)
+		if (!ticLoops)
 			ticLoops = 1;
 
 		const int maxPlayerLoops = isSelf ? 1 : playerLoops;
@@ -1749,7 +1745,7 @@ void NetUpdate(int tics)
 					playerNums[0] = consoleplayer;
 				}
 
-				int sendTics = isSelf ? numTics : clamp<int>(numTics - curTicOfs, 0, maxCommands);
+				int sendTics = clamp<int>(numTics - curTicOfs, 0, maxCommands);
 				if (curState.ResendSequenceFrom >= 0)
 				{
 					curState.ResendSequenceFrom += sendTics;
@@ -1766,7 +1762,7 @@ void NetUpdate(int tics)
 					NetBuffer[size++] = sequenceNum + curTicOfs;
 				}
 
-				int sendCon = isSelf ? ran : clamp<int>(ran - curTicOfs, 0, maxCommands);
+				int sendCon = clamp<int>(ran - curTicOfs, 0, maxCommands);
 				if (curState.ResendConsistencyFrom >= 0)
 				{
 					curState.ResendConsistencyFrom += sendCon;

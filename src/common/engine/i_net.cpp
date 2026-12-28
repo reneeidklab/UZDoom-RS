@@ -25,6 +25,9 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <deque>
+#include <utility>
+#include <vector>
 
 /* [Petteri] Use Winsock if compiling for Win32: */
 #ifdef _WIN32
@@ -52,6 +55,7 @@
 #include "engineerrors.h"
 #include "i_interface.h"
 #include "i_net.h"
+#include "p2p/uzdoom_p2p.h"
 #include "m_argv.h"
 #include "m_crc32.h"
 #include "m_random.h"
@@ -100,6 +104,12 @@ FARG(dup, "Multiplayer", "Send less player movement commands over the network.",
 FARG(port, "Multiplayer", "Specifies an alternative IP port for a network game.", "x",
 	"Specifies an alternate IP port for this machine to use during a network game. By default,"
 	" port 5029 is used.");
+FARG(hostrust, "Multiplayer", "Designates the machine as the host of a Rust P2P netgame.", "x",
+	"Hosts a Rust P2P netgame (netmode 2) for x players, including this machine, on the -port value. "
+	"Guests connect with -joinrust. Currently supports exactly 2 players.");
+FARG(joinrust, "Multiplayer", "Connects this machine to a Rust P2P netgame host.", "ip:port",
+	"Connects to a host started with -hostrust, using its IPv4 address and UDP port (for example 26.0.0.1:5029). "
+	"The connection is maintained every frame.");
 FARG(password, "Multiplayer", "Sets a password to be able to join the lobby. Can be up to 255 characters long.", "Password123!@#",
 	"");
 
@@ -182,6 +192,15 @@ static FConnection	Connected[MAXPLAYERS] = {};
 static uint8_t		TransmitBuffer[MaxTransmitSize] = {};
 static TArray<sockaddr_in> BannedConnections = {};
 static bool bGameStarted = false;
+static bool bRustHost = false;
+static std::deque<std::vector<uint8_t>> RustPackets;
+
+static void RustOnData(const uint8_t* data, uint32_t length)
+{
+	if (data == nullptr || length < MIN_MSGLEN || length > sizeof(TransmitBuffer))
+		return;
+	RustPackets.emplace_back(data, data + length);
+}
 
 CUSTOM_CVAR(String, net_password, "", CVAR_IGNORE)
 {
@@ -319,15 +338,18 @@ static void StartNetwork(bool autoPort)
 
 	netgame = true;
 	multiplayer = true;
-	MySocket = CreateUDPSocket();
-	BindToLocalPort(MySocket, autoPort ? 0 : GamePort);
+	if (!UZDoomP2P::IsActive())
+	{
+		MySocket = CreateUDPSocket();
+		BindToLocalPort(MySocket, autoPort ? 0 : GamePort);
 
-	u_long trueVal = 1u;
+		u_long trueVal = 1u;
 #ifndef __sun
-	ioctlsocket(MySocket, FIONBIO, &trueVal);
+		ioctlsocket(MySocket, FIONBIO, &trueVal);
 #else
-	fcntl(MySocket, F_SETFL, trueVal | O_NONBLOCK);
+		fcntl(MySocket, F_SETFL, trueVal | O_NONBLOCK);
 #endif
+	}
 }
 
 void CloseNetwork()
@@ -405,7 +427,14 @@ static void I_NetMessage(const char* msg)
 // here to prevent the engine from continuing to start the game until everyone is ready.
 static bool I_NetLoop(bool (*loopCallback)(void*), void* data)
 {
-	return NetStartWindow::NetLoop(loopCallback, data);
+	auto tickCallback = [](void* context) -> bool
+	{
+		auto* args = static_cast<std::pair<bool (*)(void*), void*>*>(context);
+		UZDoomP2P::Tick();
+		return args->first(args->second);
+	};
+	std::pair<bool (*)(void*), void*> context{ loopCallback, data };
+	return NetStartWindow::NetLoop(tickCallback, &context);
 }
 
 // A new client has just entered the game, so add them to the player list.
@@ -528,18 +557,58 @@ static void SendPacket(const sockaddr_in& to)
 	TransmitBuffer[2] = crc >> 8;
 	TransmitBuffer[3] = crc;
 
-	sendto(MySocket, (const char*)TransmitBuffer, size + 4, 0, (const sockaddr*)&to, sizeof(to));
+	if (UZDoomP2P::IsActive())
+	{
+		// Rust P2P replaces game UDP while keeping the existing game protocol.
+		if (!UZDoomP2P::Send(TransmitBuffer, static_cast<uint32_t>(size + 4)))
+			DPrintf(DMSG_WARNING, "Rust P2P: failed to queue game packet (%u bytes, state %d)\n",
+				static_cast<unsigned>(size + 4), UZDoomP2P::State());
+	}
+	else
+	{
+		sendto(MySocket, (const char*)TransmitBuffer, size + 4, 0, (const sockaddr*)&to, sizeof(to));
+	}
 }
 
 static void GetPacket(sockaddr_in* const from = nullptr)
 {
-	sockaddr_in fromAddress;
+	sockaddr_in fromAddress = {};
+	int client = -1;
+	int msgSize = SOCKET_ERROR;
+	if (UZDoomP2P::IsActive())
+	{
+		if (RustPackets.empty())
+		{
+			RemoteClient = -1;
+			NetBufferLength = 0;
+			return;
+		}
+		auto packet = std::move(RustPackets.front());
+		RustPackets.pop_front();
+		if (packet.size() > sizeof(TransmitBuffer))
+			return;
+		memcpy(TransmitBuffer, packet.data(), packet.size());
+		msgSize = static_cast<int>(packet.size());
+		if (bRustHost)
+		{
+			const bool firstJoinRequest = Connected[1].Status == CSTAT_NONE
+				&& msgSize >= MIN_MSGLEN
+				&& GetPacketType(TransmitBuffer[4]) == NCMD_CONNECT;
+			// Let the first PRE_CONNECT enter the normal unrecognized-client path.
+			// Once admitted, identify retries as the existing guest slot.
+			client = firstJoinRequest ? -1 : 1;
+		}
+		else
+			client = 0;
+	}
+	else
+	{
 	socklen_t fromSize = sizeof(fromAddress);
 
-	int msgSize = recvfrom(MySocket, (char *)TransmitBuffer, MaxTransmitSize, 0,
+	msgSize = recvfrom(MySocket, (char *)TransmitBuffer, MaxTransmitSize, 0,
 				  (sockaddr *)&fromAddress, &fromSize);
 
-	int client = FindClient(fromAddress);
+	client = FindClient(fromAddress);
 	if (client >= 0 && msgSize == SOCKET_ERROR)
 	{
 		int err = WSAGetLastError();
@@ -571,14 +640,19 @@ static void GetPacket(sockaddr_in* const from = nullptr)
 			msgSize = 0;
 		}
 	}
-	else if (msgSize >= MIN_MSGLEN)
+	else if (msgSize < MIN_MSGLEN)
+	{
+		client = -1;
+		msgSize = 0;
+	}
+	}
+
+	if (msgSize >= MIN_MSGLEN)
 	{
 		const uint8_t* dataStart = &TransmitBuffer[4];
 		const auto type = GetPacketType(*dataStart);
 		if (client == -1 && type != NCMD_CONNECT)
-		{
 			msgSize = 0;
-		}
 		else if (client == -1 && bGameStarted)
 		{
 			NetBuffer[0] = NCMD_CONNECT;
@@ -603,17 +677,13 @@ static void GetPacket(sockaddr_in* const from = nullptr)
 				if (GetPacketFlags(*dataStart) & NCMD_FLAG_COMPRESSED)
 				{
 					uLongf size = MAX_MSGLEN - 1;
-					int err = uncompress(NetBuffer + 1, &size, dataStart + 1, msgSize - 5);
-					if (err != Z_OK)
+					if (uncompress(NetBuffer + 1, &size, dataStart + 1, msgSize - 5) != Z_OK)
 					{
-						Printf("Net decompression failed (zlib error %s)\n", M_ZLibError(err).GetChars());
+						Printf("Net decompression failed\n");
 						client = -1;
 						msgSize = 0;
 					}
-					else
-					{
-						msgSize = size + 1;
-					}
+					else msgSize = size + 1;
 				}
 				else
 				{
@@ -1384,11 +1454,50 @@ bool I_InitNetwork()
 
 	net_password = Args->CheckValue(FArg_password);
 
+	// -hostrust x: hospeda uma partida Rust P2P para x jogadores (por enquanto, somente 2).
+	if (Args->CheckParm(FArg_hostrust))
+	{
+		bRustHost = true;
+		const char* rustCountArg = Args->CheckValue(FArg_hostrust);
+		const int rustPlayers = rustCountArg != nullptr ? atoi(rustCountArg) : 2;
+		if (rustPlayers != 2)
+			I_FatalError("-hostrust currently supports exactly 2 players (host + 1 guest)");
+
+		if (!UZDoomP2P::Initialize(GamePort))
+			I_FatalError("Could not open the Rust P2P socket on port %d", static_cast<int>(GamePort));
+
+		Printf("Rust P2P: hosting a %d player netgame on port %d. Waiting for a guest with -joinrust.\n", rustPlayers, static_cast<int>(GamePort));
+		UZDoomP2P::SetDataHandler(RustOnData);
+	}
+
+	// -joinrust ip:porta: conecta a um host -hostrust. O guest usa porta automática.
+	if (Args->CheckParm(FArg_joinrust))
+	{
+		bRustHost = false;
+		const char* joinAddr = Args->CheckValue(FArg_joinrust);
+		if (joinAddr == nullptr)
+			I_FatalError("You need to specify the Rust P2P host address (ip:port)");
+
+		if (!UZDoomP2P::Initialize(0) || !UZDoomP2P::Connect(joinAddr))
+			I_FatalError("Could not start a Rust P2P connection to %s", joinAddr);
+		UZDoomP2P::SetDataHandler(RustOnData);
+	}
+
 	// parse network game options,
 	//		player 1: -host <numplayers>
 	//		player x: -join <player 1's address>
 	int arg = -1;
-	if ((arg = Args->CheckParm(FArg_host)))
+	if ((arg = Args->CheckParm(FArg_hostrust)))
+	{
+		if (!HostGame(arg + 1))
+			return false;
+	}
+	else if ((arg = Args->CheckParm(FArg_joinrust)))
+	{
+		if (!JoinGame(arg + 1))
+			return false;
+	}
+	else if ((arg = Args->CheckParm(FArg_host)))
 	{
 		if (!HostGame(arg + 1))
 			return false;

@@ -708,9 +708,29 @@ if(UZDOOM_BUILD_RUST_CORE)
         uzdoom-rs-core
     )
 
+    # P2P netmode 2 (uzdoom-rs-p2p). Gerado pelo mesmo cargo build do workspace.
+    set(RUST_P2P_LIBRARY
+        "${CMAKE_SOURCE_DIR}/rust/target/release/${CMAKE_STATIC_LIBRARY_PREFIX}uzdoom_rs_p2p${CMAKE_STATIC_LIBRARY_SUFFIX}"
+    )
+
+    add_library(uzdoom-rs-p2p-lib STATIC IMPORTED GLOBAL)
+
+    set_target_properties(uzdoom-rs-p2p-lib PROPERTIES
+        IMPORTED_LOCATION "${RUST_P2P_LIBRARY}"
+    )
+
+    target_link_libraries(zdoom
+        uzdoom-rs-p2p-lib
+    )
+
+    if(NOT WIN32)
+        # std do Rust no Linux precisa destas bibliotecas do sistema.
+        target_link_libraries(zdoom Threads::Threads dl m)
+    endif()
+
     # VoIP push-to-talk (uzdoom-rs-voip). Gerado pelo mesmo cargo build do workspace.
     set(RUST_VOIP_LIBRARY
-        "${CMAKE_SOURCE_DIR}/rust/target/release/uzdoom_rs_voip.lib"
+        "${CMAKE_SOURCE_DIR}/rust/target/release/${CMAKE_STATIC_LIBRARY_PREFIX}uzdoom_rs_voip${CMAKE_STATIC_LIBRARY_SUFFIX}"
     )
 
     add_library(uzdoom-rs-voip-lib STATIC IMPORTED GLOBAL)

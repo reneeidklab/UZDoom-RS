@@ -1,0 +1,10 @@
+[package]
+name = "uzdoom-rs-p2p"
+version = "0.1.0"
+edition = "2021"
+
+# Netmode "Rust P2P". Somente std nesta fase: cabeçalho, confiabilidade e
+# métricas de rede não precisam de dependências externas.
+[lib]
+name = "uzdoom_rs_p2p"
+crate-type = ["staticlib", "rlib"]

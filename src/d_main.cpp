@@ -35,6 +35,9 @@
 #include "i_net.h"
 #include "i_soundinternal.h"
 
+EXTERN_FARG(hostrust);
+EXTERN_FARG(joinrust);
+
 #ifdef _WIN32
 #include <direct.h>
 #endif
@@ -3963,7 +3966,10 @@ static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceN
 	int per_shader_progress = 0;//screen->GetShaderCount()? (max_progress / 10 / screen->GetShaderCount()) : 0;
 
 	bool norun = Args->CheckParm(FArg_norun);
-	bool nostartscreen = batchrun || restart || Args->CheckParm(FArg_join) || Args->CheckParm(FArg_host) || norun;
+	bool nostartscreen = batchrun || restart
+		|| Args->CheckParm(FArg_join) || Args->CheckParm(FArg_host)
+		|| Args->CheckParm(FArg_joinrust) || Args->CheckParm(FArg_hostrust)
+		|| norun;
 
 	if (GameStartupInfo.Type == FStartupInfo::DefaultStartup)
 	{

@@ -2103,6 +2103,10 @@ name = "uzdoom-rs-core"
 version = "0.1.0"
 
 [[package]]
+name = "uzdoom-rs-p2p"
+version = "0.1.0"
+
+[[package]]
 name = "uzdoom-rs-voip"
 version = "0.1.0"
 
