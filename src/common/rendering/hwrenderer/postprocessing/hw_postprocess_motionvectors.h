@@ -45,6 +45,21 @@ struct MotionVectorUniforms
 	}
 };
 
+struct FsrViewportUniforms
+{
+	FVector2 Scale;
+	FVector2 Offset;
+
+	static std::vector<UniformFieldDesc> Desc()
+	{
+		return
+		{
+			{ "Scale", UniformType::Vec2, offsetof(FsrViewportUniforms, Scale) },
+			{ "Offset", UniformType::Vec2, offsetof(FsrViewportUniforms, Offset) }
+		};
+	}
+};
+
 // Reconstructs camera motion from the scene depth buffer and writes prevUV - currUV (RG16F).
 // Objects that move on their own are not covered yet (needs a per-draw velocity buffer).
 class PPMotionVectors
@@ -118,9 +133,18 @@ public:
 	{
 		if (width <= 0 || height <= 0)
 			return;
-		Texture = { width, height, PixelFormat::R32f };
+		if (width != LastWidth || height != LastHeight)
+		{
+			Texture = { width, height, PixelFormat::R32f };
+			LastWidth = width;
+			LastHeight = height;
+		}
 		renderstate->Clear();
 		renderstate->Shader = &Shader;
+		FsrViewportUniforms uniforms;
+		uniforms.Scale = screen->SceneScale();
+		uniforms.Offset = screen->SceneOffset();
+		renderstate->Uniforms.Set(uniforms);
 		renderstate->Viewport = { 0, 0, width, height };
 		renderstate->SetInputSceneDepth(0, PPFilterMode::Nearest);
 		renderstate->SetOutputTexture(&Texture);
@@ -129,9 +153,48 @@ public:
 	}
 
 	PPTexture Texture;
-	PPShader Shader = { "shaders/pp/fsrdepth.fp", "", {} };
+	PPShader Shader = { "shaders/pp/fsrdepth.fp", "", FsrViewportUniforms::Desc() };
+
+private:
+	int LastWidth = 0;
+	int LastHeight = 0;
+};
+
+class PPFsrColorCopy
+{
+public:
+	void Render(PPRenderState *renderstate, int width, int height)
+	{
+		if (width <= 0 || height <= 0)
+			return;
+		if (width != LastWidth || height != LastHeight)
+		{
+			Texture = { width, height, PixelFormat::Rgba16f };
+			LastWidth = width;
+			LastHeight = height;
+		}
+		renderstate->Clear();
+		renderstate->Shader = &Shader;
+		FsrViewportUniforms uniforms;
+		uniforms.Scale = screen->SceneScale();
+		uniforms.Offset = screen->SceneOffset();
+		renderstate->Uniforms.Set(uniforms);
+		renderstate->Viewport = { 0, 0, width, height };
+		renderstate->SetInputSceneColor(0, PPFilterMode::Nearest);
+		renderstate->SetOutputTexture(&Texture);
+		renderstate->SetNoBlend();
+		renderstate->Draw();
+	}
+
+	PPTexture Texture;
+	PPShader Shader = { "shaders/pp/fsrcolor.fp", "", FsrViewportUniforms::Desc() };
+
+private:
+	int LastWidth = 0;
+	int LastHeight = 0;
 };
 
 // Single instance used by the Vulkan renderer.
 inline PPMotionVectors hw_motionvectors;
 inline PPFsrDepthCopy hw_fsr_depth_copy;
+inline PPFsrColorCopy hw_fsr_color_copy;

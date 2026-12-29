@@ -173,9 +173,11 @@ public:
 	// Records the upscale into `cmd`. Inputs must already be in their shader-read layouts and the
 	// output in GENERAL layout (the caller transitions them). Returns false if the dispatch failed.
 	bool Dispatch(VkCommandBuffer cmd, const VkFSRImage& color, const VkFSRImage& depth, const VkFSRImage& motion, const VkFSRImage& output,
-		int renderWidth, int renderHeight, float frameTimeMs, bool reset, float zNear, float zFar, float fovVerticalRadians)
+		int renderWidth, int renderHeight, int upscaleWidth, int upscaleHeight,
+		float frameTimeMs, bool reset, float zNear, float zFar, float fovVerticalRadians)
 	{
-		if (!mContext || !cmd || renderWidth <= 0 || renderHeight <= 0)
+		if (!mContext || !cmd || renderWidth <= 0 || renderHeight <= 0 || upscaleWidth <= 0 || upscaleHeight <= 0 ||
+			upscaleWidth > mDisplayWidth || upscaleHeight > mDisplayHeight)
 			return false;
 
 		ffxDispatchDescUpscale d = {};
@@ -189,7 +191,7 @@ public:
 		// Motion vectors are stored in normalized UV: pixelSpaceMV = mv * renderSize.
 		d.motionVectorScale = { (float)renderWidth, (float)renderHeight };
 		d.renderSize = { (uint32_t)renderWidth, (uint32_t)renderHeight };
-		d.upscaleSize = { (uint32_t)mDisplayWidth, (uint32_t)mDisplayHeight };
+		d.upscaleSize = { (uint32_t)upscaleWidth, (uint32_t)upscaleHeight };
 		d.enableSharpening = false;
 		d.sharpness = 0.f;
 		d.frameTimeDelta = frameTimeMs;

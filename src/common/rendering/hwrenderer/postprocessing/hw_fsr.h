@@ -30,6 +30,10 @@ struct HWFSRState
 	float jitterY = 0.f;
 	int renderWidth = 0;      // internal (render) resolution of the scene; 0 = FSR skipped this frame
 	int renderHeight = 0;
+	int outputLeft = 0;       // display-resolution scene rectangle before internal scaling
+	int outputTop = 0;
+	int outputWidth = 0;
+	int outputHeight = 0;
 
 	// Main view camera for this frame, column-major, jittered projection included.
 	float viewProj[16] = {};

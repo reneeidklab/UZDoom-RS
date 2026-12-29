@@ -136,6 +136,10 @@ EXTERN_FARG(joinrust);
 
 using namespace FileSys;
 
+// Keep the first FSR rollout disabled when explicit PWAD/PK3 mods are present.
+// IWAD support archives (including FreeDoom's) are not mods.
+bool fsr_external_mods_loaded = false;
+
 EXTERN_CVAR(Bool, hud_althud)
 EXTERN_CVAR(Int, vr_mode)
 EXTERN_CVAR(Bool, cl_customizeinvulmap)
@@ -3841,6 +3845,7 @@ static int FileSystemPrintf(FSMessageLevel level, const char* fmt, ...)
 
 static int D_InitGame(const FIWADInfo* iwad_info, std::vector<FileSys::ResourceName>& allwads, std::vector<FileSys::ResourceName>& pwads)
 {
+	fsr_external_mods_loaded = !pwads.empty();
 	NetworkEntityManager::InitializeNetworkEntities();
 
 	bool dap_debugging = vm_debug;

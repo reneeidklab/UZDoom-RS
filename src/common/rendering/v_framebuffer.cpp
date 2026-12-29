@@ -219,18 +219,33 @@ void DFrameBuffer::SetViewportRects(IntRect *bounds)
 		mSceneViewport.height = (int)round(mSceneViewport.height * scaleY);
 	}
 
-	// AMD FSR: render the 3D scene at the internal resolution and let FSR upscale it.
-	// Only when the scene covers the whole view, so the upscaled image lines up with the screen
-	// and the HUD layout is unchanged. Otherwise FSR is skipped for this frame.
+	// AMD FSR: render the visible scene viewport at internal resolution and restore
+	// it to the same display rectangle after upscaling.
 	hw_fsr.renderWidth = 0;
 	hw_fsr.renderHeight = 0;
-	if (hw_fsr.active && hw_fsr.scale > 0.f && mSceneViewport.left == 0 && mSceneViewport.top == 0 &&
-		mSceneViewport.width == mScreenViewport.width && mSceneViewport.height == mScreenViewport.height)
+	hw_fsr.outputLeft = 0;
+	hw_fsr.outputTop = 0;
+	hw_fsr.outputWidth = 0;
+	hw_fsr.outputHeight = 0;
+	if (hw_fsr.active && hw_fsr.scale > 0.f && mSceneViewport.width > 0 && mSceneViewport.height > 0)
 	{
-		mSceneViewport.width = max(1, (int)round(mSceneViewport.width / hw_fsr.scale));
-		mSceneViewport.height = max(1, (int)round(mSceneViewport.height / hw_fsr.scale));
-		hw_fsr.renderWidth = mSceneViewport.width;
-		hw_fsr.renderHeight = mSceneViewport.height;
+		const int left = clamp(mSceneViewport.left, 0, mScreenViewport.width);
+		const int top = clamp(mSceneViewport.top, 0, mScreenViewport.height);
+		const int right = clamp(mSceneViewport.left + mSceneViewport.width, 0, mScreenViewport.width);
+		const int bottom = clamp(mSceneViewport.top + mSceneViewport.height, 0, mScreenViewport.height);
+		if (right > left && bottom > top)
+		{
+			hw_fsr.outputLeft = left;
+			hw_fsr.outputTop = top;
+			hw_fsr.outputWidth = right - left;
+			hw_fsr.outputHeight = bottom - top;
+			mSceneViewport.left = max(0, (int)round(left / hw_fsr.scale));
+			mSceneViewport.top = max(0, (int)round(top / hw_fsr.scale));
+			mSceneViewport.width = max(1, (int)round(hw_fsr.outputWidth / hw_fsr.scale));
+			mSceneViewport.height = max(1, (int)round(hw_fsr.outputHeight / hw_fsr.scale));
+			hw_fsr.renderWidth = mSceneViewport.width;
+			hw_fsr.renderHeight = mSceneViewport.height;
+		}
 	}
 
 	mGameScreenWidth = GetWidth();

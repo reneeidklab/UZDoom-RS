@@ -51,6 +51,7 @@
 #include "g_levellocals.h"
 
 EXTERN_CVAR(Int, gl_dither_bpc)
+extern bool fsr_external_mods_loaded;
 
 VkPostprocess::VkPostprocess(VulkanRenderDevice* fb) : fb(fb)
 {
@@ -420,16 +421,13 @@ void VkFSRBeginFrame(VulkanRenderDevice* fb)
 	if (!vk_fsr)
 		return;
 
-	// Keep this first rollout on the unmodified game data. External resource
-	// archives may add models and render paths with memory/resource lifetimes the
-	// current FSR integration has not been validated against.
-	if (fileSystem.GetNumWads() > fileSystem.GetMaxIwadNum() + 1)
+	// Explicit mods with arbitrary assets remain out of this first rollout.
+	if (fsr_external_mods_loaded)
 	{
 		static bool warnedAboutMods = false;
 		if (!warnedAboutMods)
 		{
-			Printf("AMD FSR is disabled while external resources are loaded (resource files: %d, base-game limit: %d).\n",
-				fileSystem.GetNumWads(), fileSystem.GetMaxIwadNum() + 1);
+			Printf("AMD FSR is disabled while explicit external mods are loaded.\n");
 			warnedAboutMods = true;
 		}
 		return;
@@ -505,7 +503,7 @@ void VkFSRBeginFrame(VulkanRenderDevice* fb)
 	}
 	if (!reportedSetup)
 	{
-		Printf("AMD FSR context and frame setup succeeded; waiting for a compatible full-screen scene.\n");
+		Printf("AMD FSR context and frame setup succeeded; waiting for a valid scene viewport.\n");
 		reportedSetup = true;
 	}
 	frameIndex++;
@@ -540,7 +538,7 @@ bool VkPostprocess::UpscaleSceneFSR()
 					vkFSR.Ready() ? "yes" : "no", fb->GetWidth(), fb->GetHeight(),
 					fileSystem.GetNumWads(), fileSystem.GetMaxIwadNum() + 1);
 			else if (hw_fsr.renderWidth <= 0 || hw_fsr.renderHeight <= 0)
-				Printf("AMD FSR is enabled but the scene viewport is not full-screen; no upscale is applied.\n");
+				Printf("AMD FSR is enabled but the scene viewport is empty/outside the render target.\n");
 			else if (!hw_fsr.matricesValid)
 				Printf("AMD FSR is enabled but no valid main-view camera matrices were captured.\n");
 			else
@@ -573,12 +571,19 @@ bool VkPostprocess::UpscaleSceneFSR()
 
 	const int renderW = hw_fsr.renderWidth;
 	const int renderH = hw_fsr.renderHeight;
-	const int displayW = vkFSR.DisplayWidth();
-	const int displayH = vkFSR.DisplayHeight();
-	if (buffers->SceneColor.Image->width < renderW || buffers->SceneColor.Image->height < renderH ||
-		buffers->SceneDepthStencil.Image->width < renderW || buffers->SceneDepthStencil.Image->height < renderH ||
+	const int outputLeft = hw_fsr.outputLeft;
+	const int outputTop = hw_fsr.outputTop;
+	const int displayW = hw_fsr.outputWidth;
+	const int displayH = hw_fsr.outputHeight;
+	const int renderLeft = screen->mSceneViewport.left;
+	const int renderTop = screen->mSceneViewport.top;
+	if (displayW <= 0 || displayH <= 0 || outputLeft < 0 || outputTop < 0 ||
+		outputLeft + displayW > fb->GetWidth() || outputTop + displayH > fb->GetHeight() ||
+		renderLeft < 0 || renderTop < 0 ||
+		renderLeft + renderW > buffers->SceneColor.Image->width || renderTop + renderH > buffers->SceneColor.Image->height ||
+		renderLeft + renderW > buffers->SceneDepthStencil.Image->width || renderTop + renderH > buffers->SceneDepthStencil.Image->height ||
 		buffers->GetSceneSamples() != VK_SAMPLE_COUNT_1_BIT ||
-		buffers->PipelineImage[0].Image->width != displayW || buffers->PipelineImage[0].Image->height != displayH)
+		buffers->PipelineImage[0].Image->width != vkFSR.DisplayWidth() || buffers->PipelineImage[0].Image->height != vkFSR.DisplayHeight())
 	{
 		if (!reportedSkip)
 		{
@@ -602,6 +607,12 @@ bool VkPostprocess::UpscaleSceneFSR()
 	hw_fsr_depth_copy.Render(&depthState, renderW, renderH);
 	VkTextureImage* fsrDepth = fb->GetTextureManager()->GetTexture(PPTextureType::PPTexture, &hw_fsr_depth_copy.Texture);
 	if (!fsrDepth || !fsrDepth->Image)
+		return false;
+
+	VkPPRenderState colorState(fb);
+	hw_fsr_color_copy.Render(&colorState, renderW, renderH);
+	VkTextureImage* fsrColor = fb->GetTextureManager()->GetTexture(PPTextureType::PPTexture, &hw_fsr_color_copy.Texture);
+	if (!fsrColor || !fsrColor->Image)
 		return false;
 
 	// 2. Motion vectors from the scene depth (scene sub-rect at the internal resolution).
@@ -632,8 +643,8 @@ bool VkPostprocess::UpscaleSceneFSR()
 		.Execute(cmd);
 
 	// 4. Dispatch.
-	const VkFSRImage color = MakeFSRImage(buffers->SceneColor.Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
-		buffers->SceneColor.Image->width, buffers->SceneColor.Image->height, VK_IMAGE_USAGE_SAMPLED_BIT);
+	const VkFSRImage color = MakeFSRImage(fsrColor->Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
+		renderW, renderH, VK_IMAGE_USAGE_SAMPLED_BIT);
 	const VkFSRImage depth = MakeFSRImage(fsrDepth->Image->image, VK_FORMAT_R32_SFLOAT,
 		renderW, renderH, VK_IMAGE_USAGE_SAMPLED_BIT);
 	const VkFSRImage motionImage = MakeFSRImage(motion->Image->image, VK_FORMAT_R16G16_SFLOAT,
@@ -643,16 +654,17 @@ bool VkPostprocess::UpscaleSceneFSR()
 
 	const bool reset = !mHavePrevViewProj || mFSRRenderWidth != renderW || mFSRRenderHeight != renderH;
 	const float frameMs = static_cast<float>(GetDeltaTime()) * 1000.0f;
-	const bool ok = vkFSR.Dispatch(cmd->buffer, color, depth, motionImage, output, renderW, renderH, frameMs, reset,
+	const bool ok = vkFSR.Dispatch(cmd->buffer, color, depth, motionImage, output, renderW, renderH, displayW, displayH, frameMs, reset,
 		screen->GetZNear(), screen->GetZFar(), hw_fsr.fovY);
 	if (!ok)
 		return false;
 
-	// 5. Copy the upscaled image into PipelineImage, which the post-processing chain reads.
+	// Preserve the rest of the scene image and replace only the upscaled viewport.
+	BlitSceneToPostprocess();
 	mCurrentPipelineImage = 0;
 	VkImageTransition()
 		.AddImage(FSROutput.get(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false)
-		.AddImage(&buffers->PipelineImage[mCurrentPipelineImage], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true)
+		.AddImage(&buffers->PipelineImage[mCurrentPipelineImage], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false)
 		.Execute(cmd);
 
 	VkImageCopy region = {};
@@ -663,12 +675,16 @@ bool VkPostprocess::UpscaleSceneFSR()
 	region.extent.width = displayW;
 	region.extent.height = displayH;
 	region.extent.depth = 1;
+	region.dstOffset = { outputLeft, outputTop, 0 };
 	cmd->copyImage(FSROutput->Image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
 		buffers->PipelineImage[mCurrentPipelineImage].Image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
 
-	// 6. The scene is full size now: post-processing must see the full scene rect.
+	// Restore the display-resolution scene rectangle for post-processing.
 	buffers->SetSceneSize(displayW, displayH);
-	fb->mSceneViewport = fb->mScreenViewport;
+	fb->mSceneViewport.left = outputLeft;
+	fb->mSceneViewport.top = outputTop;
+	fb->mSceneViewport.width = displayW;
+	fb->mSceneViewport.height = displayH;
 
 	// 7. Remember this frame's camera for the next frame's motion vectors.
 	memcpy(mPrevViewProj, hw_fsr.viewProj, sizeof(mPrevViewProj));
