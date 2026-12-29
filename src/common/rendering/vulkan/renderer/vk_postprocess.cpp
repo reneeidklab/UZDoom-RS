@@ -505,7 +505,6 @@ void VkFSRShutdown()
 
 void VkFSRReportException(const char* where)
 {
-	VkFSRLog("exception caught in %s; FSR will be turned off", where);
 }
 
 void VkFSRDisable(const char* reason)
@@ -514,7 +513,6 @@ void VkFSRDisable(const char* reason)
 	hw_fsr.renderWidth = 0;
 	hw_fsr.renderHeight = 0;
 	vk_fsr = false;
-	VkFSRLog("AMD FSR disabled after error: %s", reason);
 	Printf("AMD FSR was turned off after an error (%s). The renderer keeps running without it.\n", reason);
 }
 
@@ -587,26 +585,18 @@ bool VkPostprocess::UpscaleSceneFSR()
 		}
 		return false;
 	}
-
-	VkFSRLog("stage: end render pass");
 	fb->GetRenderState()->EndRenderPass();
 	auto cmd = fb->GetCommands()->GetDrawCommands();
-
-	VkFSRLog("stage: scene transition");
 	// 1. Scene inputs to read-only layouts first: the motion vector pass samples the depth buffer.
 	VkImageTransition()
 		.AddImage(&buffers->SceneColor, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false)
 		.AddImage(&buffers->SceneDepthStencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, false)
 		.Execute(cmd);
-
-	VkFSRLog("stage: depth copy");
 	VkPPRenderState depthState(fb);
 	hw_fsr_depth_copy.Render(&depthState, renderW, renderH);
 	VkTextureImage* fsrDepth = fb->GetTextureManager()->GetTexture(PPTextureType::PPTexture, &hw_fsr_depth_copy.Texture);
 	if (!fsrDepth || !fsrDepth->Image)
 		return false;
-
-	VkFSRLog("stage: color copy");
 	VkPPRenderState colorState(fb);
 	hw_fsr_color_copy.Render(&colorState, renderW, renderH);
 	VkTextureImage* fsrColor = fb->GetTextureManager()->GetTexture(PPTextureType::PPTexture, &hw_fsr_color_copy.Texture);
@@ -614,7 +604,6 @@ bool VkPostprocess::UpscaleSceneFSR()
 		return false;
 
 	// 2. Motion vectors from the scene depth (scene sub-rect at the internal resolution).
-	VkFSRLog("stage: motion vectors");
 	VkPPRenderState renderstate(fb);
 	const float* prev = mHavePrevViewProj ? mPrevViewProj : hw_fsr.viewProj;
 	hw_motionvectors.Render(&renderstate, renderW, renderH, hw_fsr.invViewProj, prev);
@@ -623,12 +612,9 @@ bool VkPostprocess::UpscaleSceneFSR()
 		return false;
 
 	// 2. Output image at display resolution (storage-capable). Recreated on size change.
-	VkFSRLog("stage: output image");
 	if (!FSROutput || !FSROutput->Image || FSROutput->Image->width != displayW || FSROutput->Image->height != displayH)
 	{
-		VkFSRLog("output image: waiting for queued Vulkan work");
 		fb->GetCommands()->WaitForCommands(false);
-		VkFSRLog("output image: queue idle");
 		FSROutput.reset(new VkTextureImage());
 		FSRInitFramebuffer.reset();
 		FSRInitPass.reset();
@@ -641,12 +627,9 @@ bool VkPostprocess::UpscaleSceneFSR()
 			.DebugName("FSROutput");
 		if (!outputBuilder.IsFormatSupported(fb->device.get(), 0))
 		{
-			VkFSRLog("output image: RGBA16F storage/sampled/transfer usage unsupported at %dx%d", displayW, displayH);
 			return false;
 		}
-		VkFSRLog("output image: creating RGBA16F %dx%d", displayW, displayH);
 		FSROutput->Image = outputBuilder.Create(fb->device.get());
-		VkFSRLog("output image: created successfully");
 		FSRInitView = ImageViewBuilder().Image(FSROutput->Image.get(), VK_FORMAT_R16G16B16A16_SFLOAT).Create(fb->device.get());
 		RenderPassBuilder initPassBuilder;
 		initPassBuilder.AddAttachment(VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
@@ -661,11 +644,9 @@ bool VkPostprocess::UpscaleSceneFSR()
 		RenderPassBegin().RenderPass(FSRInitPass.get()).RenderArea(0, 0, displayW, displayH)
 			.Framebuffer(FSRInitFramebuffer.get()).AddClearColor(0.f, 0.f, 0.f, 0.f).Execute(fb->GetCommands()->GetDrawCommands());
 		FSROutput->Layout = VK_IMAGE_LAYOUT_GENERAL;
-		VkFSRLog("output image initialized to GENERAL via render pass");
 	}
 
 	// 4. Explicitly transition all FSR resources and state that no queue-family transfer is involved.
-	VkFSRLog("stage: output compute barrier");
 	VkImageMemoryBarrier barrier = {};
 	auto initBarrier = [](VkImageMemoryBarrier& barrier, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
 		VkAccessFlags srcAccess, VkAccessFlags dstAccess)
@@ -699,18 +680,14 @@ bool VkPostprocess::UpscaleSceneFSR()
 	}
 	else if (outputOldLayout != VK_IMAGE_LAYOUT_UNDEFINED)
 	{
-		VkFSRLog("FSR rejected unsupported output layout %d", (int)outputOldLayout);
 		return false;
 	}
-	VkFSRLog("input textures are shader-read via render-pass final layout");
 	if (outputOldLayout != VK_IMAGE_LAYOUT_GENERAL)
 	{
 		initBarrier(barrier, FSROutput->Image->image, outputOldLayout, VK_IMAGE_LAYOUT_GENERAL,
 			outputSrcAccess, VK_ACCESS_SHADER_WRITE_BIT);
-		VkFSRLog("output barrier begin (old layout %d)", (int)outputOldLayout);
 		vkCmdPipelineBarrier(cmd->buffer, outputSrcStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
 			0, 0, nullptr, 0, nullptr, 1, &barrier);
-		VkFSRLog("output compute barrier recorded");
 	}
 	FSROutput->Layout = VK_IMAGE_LAYOUT_GENERAL;
 
@@ -723,18 +700,14 @@ bool VkPostprocess::UpscaleSceneFSR()
 		motion->Image->width, motion->Image->height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
 	const VkFSRImage output = MakeFSRImage(FSROutput->Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
 		displayW, displayH, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-
-	VkFSRLog("stage: dispatch call");
-	VkFSRLog("dispatch render=%dx%d output=%dx%d reset=%d", renderW, renderH, displayW, displayH, mHavePrevViewProj ? 0 : 1);
 	const bool reset = !mHavePrevViewProj || mFSRRenderWidth != renderW || mFSRRenderHeight != renderH;
 	const float frameMs = static_cast<float>(GetDeltaTime()) * 1000.0f;
 	const bool ok = vkFSR.Dispatch(cmd->buffer, color, depth, motionImage, output, renderW, renderH, displayW, displayH, frameMs, reset,
 		screen->GetZNear(), screen->GetZFar(), hw_fsr.fovY);
-	VkFSRLog("stage: output transition complete");
 	if (!ok)
 	{
 		// Turn FSR off instead of leaving it armed for the next frame; the log says which call failed.
-		VkFSRDisable("FidelityFX dispatch returned an error, see fsr_trace.log");
+		VkFSRDisable("FidelityFX dispatch returned an error");
 		return false;
 	}
 
