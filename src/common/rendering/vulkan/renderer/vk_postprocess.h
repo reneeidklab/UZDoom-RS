@@ -86,6 +86,7 @@ private:
 
 	// AMD FSR 3 state
 	std::unique_ptr<VkTextureImage> FSROutput;
+	std::unique_ptr<VkTextureImage> FSRDepth;
 	float mPrevViewProj[16] = {};
 	bool mHavePrevViewProj = false;
 	int mFSRRenderWidth = 0;

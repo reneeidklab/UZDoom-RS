@@ -63,7 +63,10 @@ public:
 
 		mModule = LoadLibraryA(loaderPath);
 		if (!mModule)
+		{
+			mLoadError = GetLastError();
 			return false;
+		}
 
 		mFns.CreateContext = (PfnFfxCreateContext)GetProcAddress(mModule, "ffxCreateContext");
 		mFns.DestroyContext = (PfnFfxDestroyContext)GetProcAddress(mModule, "ffxDestroyContext");
@@ -71,6 +74,7 @@ public:
 		mFns.Dispatch = (PfnFfxDispatch)GetProcAddress(mModule, "ffxDispatch");
 		if (!mFns.CreateContext || !mFns.DestroyContext || !mFns.Query || !mFns.Dispatch)
 		{
+			mLoadError = ERROR_PROC_NOT_FOUND;
 			FreeLibrary(mModule);
 			mModule = nullptr;
 			return false;
@@ -80,15 +84,18 @@ public:
 
 	bool Loaded() const { return mModule != nullptr; }
 	bool Ready() const { return mContext != nullptr; }
+	DWORD LoadError() const { return mLoadError; }
+	ffxReturnCode_t CreateError() const { return mCreateError; }
 	int DisplayWidth() const { return mDisplayWidth; }
 	int DisplayHeight() const { return mDisplayHeight; }
 
 	// Creates the upscaler context for the given output size. Recreated when the size changes.
-	bool Create(VulkanDevice* device, int displayWidth, int displayHeight)
+	bool Create(VulkanDevice* device, int displayWidth, int displayHeight, int maxRenderWidth, int maxRenderHeight)
 	{
-		if (!mModule || !device || displayWidth <= 0 || displayHeight <= 0)
+		if (!mModule || !device || displayWidth <= 0 || displayHeight <= 0 || maxRenderWidth < displayWidth || maxRenderHeight < displayHeight)
 			return false;
-		if (mContext && mDisplayWidth == displayWidth && mDisplayHeight == displayHeight)
+		if (mContext && mDisplayWidth == displayWidth && mDisplayHeight == displayHeight &&
+			mMaxRenderWidth == maxRenderWidth && mMaxRenderHeight == maxRenderHeight)
 			return true;
 
 		Destroy();
@@ -105,11 +112,12 @@ public:
 		// Linear HDR input; depth is standard (not inverted, finite far plane);
 		// motion vectors include the jitter and FSR removes it.
 		upscale.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
-		upscale.maxRenderSize = { (uint32_t)displayWidth, (uint32_t)displayHeight };
+		upscale.maxRenderSize = { (uint32_t)maxRenderWidth, (uint32_t)maxRenderHeight };
 		upscale.maxUpscaleSize = { (uint32_t)displayWidth, (uint32_t)displayHeight };
 		upscale.fpMessage = nullptr;
 
 		ffxReturnCode_t rc = mFns.CreateContext(&mContext, &upscale.header, nullptr);
+		mCreateError = rc;
 		if (rc != FFX_API_RETURN_OK || !mContext)
 		{
 			mContext = nullptr;
@@ -118,6 +126,8 @@ public:
 
 		mDisplayWidth = displayWidth;
 		mDisplayHeight = displayHeight;
+		mMaxRenderWidth = maxRenderWidth;
+		mMaxRenderHeight = maxRenderHeight;
 		return true;
 	}
 
@@ -127,6 +137,7 @@ public:
 			mFns.DestroyContext(&mContext, nullptr);
 		mContext = nullptr;
 		mDisplayWidth = mDisplayHeight = 0;
+		mMaxRenderWidth = mMaxRenderHeight = 0;
 	}
 
 	// Fills hw_fsr with this frame's subpixel jitter (in render pixels). Call once per frame, before projection.
@@ -199,6 +210,10 @@ private:
 	ffxContext mContext = nullptr;
 	int mDisplayWidth = 0;
 	int mDisplayHeight = 0;
+	int mMaxRenderWidth = 0;
+	int mMaxRenderHeight = 0;
+	DWORD mLoadError = ERROR_SUCCESS;
+	ffxReturnCode_t mCreateError = FFX_API_RETURN_OK;
 };
 
 // One upscaler for the Vulkan renderer. Destroy() must run before the VkDevice is released.

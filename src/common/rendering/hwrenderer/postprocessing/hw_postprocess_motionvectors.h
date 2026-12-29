@@ -109,5 +109,29 @@ private:
 	PPShader Shader = { "shaders/pp/motionvectors.fp", "", MotionVectorUniforms::Desc() };
 };
 
+// Converts the engine's depth-stencil attachment into the 32-bit sampled depth
+// texture format required by FidelityFX.
+class PPFsrDepthCopy
+{
+public:
+	void Render(PPRenderState *renderstate, int width, int height)
+	{
+		if (width <= 0 || height <= 0)
+			return;
+		Texture = { width, height, PixelFormat::R32f };
+		renderstate->Clear();
+		renderstate->Shader = &Shader;
+		renderstate->Viewport = { 0, 0, width, height };
+		renderstate->SetInputSceneDepth(0, PPFilterMode::Nearest);
+		renderstate->SetOutputTexture(&Texture);
+		renderstate->SetNoBlend();
+		renderstate->Draw();
+	}
+
+	PPTexture Texture;
+	PPShader Shader = { "shaders/pp/fsrdepth.fp", "", {} };
+};
+
 // Single instance used by the Vulkan renderer.
 inline PPMotionVectors hw_motionvectors;
+inline PPFsrDepthCopy hw_fsr_depth_copy;

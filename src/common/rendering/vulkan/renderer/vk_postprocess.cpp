@@ -407,6 +407,8 @@ void VkFSRBeginFrame(VulkanRenderDevice* fb)
 {
 	static int frameIndex = 0;
 	static bool warned = false;
+	static bool warnedAboutJitter = false;
+	static bool reportedSetup = false;
 
 	hw_fsr.active = false;
 	hw_fsr.renderWidth = 0;
@@ -418,16 +420,54 @@ void VkFSRBeginFrame(VulkanRenderDevice* fb)
 	if (!vk_fsr)
 		return;
 
+	// Keep this first rollout on the unmodified game data. External resource
+	// archives may add models and render paths with memory/resource lifetimes the
+	// current FSR integration has not been validated against.
+	if (fileSystem.GetNumWads() > fileSystem.GetMaxIwadNum() + 1)
+	{
+		static bool warnedAboutMods = false;
+		if (!warnedAboutMods)
+		{
+			Printf("AMD FSR is disabled while external resources are loaded (resource files: %d, base-game limit: %d).\n",
+				fileSystem.GetNumWads(), fileSystem.GetMaxIwadNum() + 1);
+			warnedAboutMods = true;
+		}
+		return;
+	}
+
 	const int displayW = fb->GetWidth();
 	const int displayH = fb->GetHeight();
 	if (displayW <= 0 || displayH <= 0)
+	{
+		static bool warnedAboutDisplaySize = false;
+		if (!warnedAboutDisplaySize)
+		{
+			Printf("AMD FSR frame setup is waiting for a valid Vulkan display size (currently %dx%d).\n", displayW, displayH);
+			warnedAboutDisplaySize = true;
+		}
 		return;
+	}
 
-	if (!EnsureFSRRuntime() || !vkFSR.Create(fb->device.get(), displayW, displayH))
+	const auto &limits = fb->device->PhysicalDevice.Properties.Properties.limits;
+	if (!EnsureFSRRuntime())
 	{
 		if (!warned)
 		{
-			Printf("AMD FSR unavailable: amd_fidelityfx_loader_vk.dll or the FidelityFX context could not be created.\n");
+			Printf("AMD FSR unavailable: couldn't load amd_fidelityfx_loader_vk.dll (Windows error %lu). Check that both FidelityFX DLLs are beside the executable and match its architecture.\n", vkFSR.LoadError());
+			warned = true;
+		}
+		return;
+	}
+
+	// All presets render at or below display resolution. Keeping the context
+	// bound to the current display size avoids the huge allocations caused by
+	// using the GPU's maximum image dimension here.
+	if (!vkFSR.Create(fb->device.get(), displayW, displayH, displayW, displayH))
+	{
+		if (!warned)
+		{
+			Printf("AMD FSR unavailable: FidelityFX context creation failed (error %u) at %dx%d.\n",
+				(unsigned)vkFSR.CreateError(), displayW, displayH);
 			warned = true;
 		}
 		return;
@@ -436,28 +476,37 @@ void VkFSRBeginFrame(VulkanRenderDevice* fb)
 	const float scale = hw_FSRPresetScale(vk_fsr_preset);
 	const int renderW = max(1, (int)round(displayW / scale));
 	const int renderH = max(1, (int)round(displayH / scale));
-
-	// The FidelityFX Vulkan backend assumes a 32-bit sampled depth image. Some
-	// devices (and modded render paths that change buffer requirements) fall back
-	// to D24S8, which cannot be safely consumed by FSR. Keep the regular Vulkan
-	// path in that case instead of dispatching FSR with an incompatible resource.
-	const auto depthFormat = fb->GetBuffers()->SceneDepthStencilFormat;
-	if (depthFormat != VK_FORMAT_D32_SFLOAT_S8_UINT)
+	if ((uint32_t)renderW > limits.maxImageDimension2D || (uint32_t)renderH > limits.maxImageDimension2D ||
+		(uint32_t)renderW > (uint32_t)displayW || (uint32_t)renderH > (uint32_t)displayH)
 	{
 		if (!warned)
 		{
-			Printf("AMD FSR unavailable: Vulkan scene depth format is not supported.\n");
+			Printf("AMD FSR unavailable: requested render size %dx%d is outside supported limits.\n", renderW, renderH);
 			warned = true;
 		}
 		return;
 	}
 
+	// The FidelityFX Vulkan backend assumes a 32-bit sampled depth image. Some
+	// devices (and modded render paths that change buffer requirements) fall back
+	// to D24S8, which cannot be safely consumed by FSR. Keep the regular Vulkan
+	// path in that case instead of dispatching FSR with an incompatible resource.
 	hw_fsr.scale = scale;
 	hw_fsr.active = true;
 	if (!vkFSR.UpdateJitter(renderW, displayW, frameIndex))
 	{
 		hw_fsr.active = false;
+		if (!warnedAboutJitter)
+		{
+			Printf("AMD FSR unavailable: FidelityFX failed to calculate jitter for %dx%d -> %dx%d.\n", renderW, renderH, displayW, displayH);
+			warnedAboutJitter = true;
+		}
 		return;
+	}
+	if (!reportedSetup)
+	{
+		Printf("AMD FSR context and frame setup succeeded; waiting for a compatible full-screen scene.\n");
+		reportedSetup = true;
 	}
 	frameIndex++;
 }
@@ -480,13 +529,47 @@ void VkFSRDisable(const char* reason)
 // Motion vectors -> FSR dispatch -> copy into PipelineImage. Runs after the 3D scene, before post-processing.
 bool VkPostprocess::UpscaleSceneFSR()
 {
+	static bool reportedSkip = false;
+	static bool reportedActive = false;
 	if (!hw_fsr.active || hw_fsr.renderWidth <= 0 || hw_fsr.renderHeight <= 0 || !hw_fsr.matricesValid || !vkFSR.Ready())
+	{
+		if (vk_fsr && !reportedSkip)
+		{
+			if (!hw_fsr.active)
+				Printf("AMD FSR is enabled but frame setup is inactive (context ready: %s, display: %dx%d, resource files: %d/%d).\n",
+					vkFSR.Ready() ? "yes" : "no", fb->GetWidth(), fb->GetHeight(),
+					fileSystem.GetNumWads(), fileSystem.GetMaxIwadNum() + 1);
+			else if (hw_fsr.renderWidth <= 0 || hw_fsr.renderHeight <= 0)
+				Printf("AMD FSR is enabled but the scene viewport is not full-screen; no upscale is applied.\n");
+			else if (!hw_fsr.matricesValid)
+				Printf("AMD FSR is enabled but no valid main-view camera matrices were captured.\n");
+			else
+				Printf("AMD FSR is enabled but its FidelityFX context is not ready.\n");
+			reportedSkip = true;
+		}
 		return false;
+	}
 
 	auto buffers = fb->GetBuffers();
+	if (!buffers || !buffers->SceneColor.Image || !buffers->SceneDepthStencil.Image || !buffers->PipelineImage[0].Image)
+	{
+		if (!reportedSkip)
+		{
+			Printf("AMD FSR is enabled but Vulkan scene buffers are unavailable.\n");
+			reportedSkip = true;
+		}
+		return false;
+	}
 	// FSR reads single-sample color and depth; MSAA scenes use the normal path.
 	if (buffers->GetSceneSamples() != VK_SAMPLE_COUNT_1_BIT)
+	{
+		if (!reportedSkip)
+		{
+			Printf("AMD FSR is enabled but skipped: the scene uses MSAA. Set gl_multisample 0 to test FSR.\n");
+			reportedSkip = true;
+		}
 		return false;
+	}
 
 	const int renderW = hw_fsr.renderWidth;
 	const int renderH = hw_fsr.renderHeight;
@@ -494,9 +577,17 @@ bool VkPostprocess::UpscaleSceneFSR()
 	const int displayH = vkFSR.DisplayHeight();
 	if (buffers->SceneColor.Image->width < renderW || buffers->SceneColor.Image->height < renderH ||
 		buffers->SceneDepthStencil.Image->width < renderW || buffers->SceneDepthStencil.Image->height < renderH ||
-		buffers->SceneDepthStencilFormat != VK_FORMAT_D32_SFLOAT_S8_UINT ||
+		buffers->GetSceneSamples() != VK_SAMPLE_COUNT_1_BIT ||
 		buffers->PipelineImage[0].Image->width != displayW || buffers->PipelineImage[0].Image->height != displayH)
+	{
+		if (!reportedSkip)
+		{
+			Printf("AMD FSR is enabled but scene buffer dimensions do not match (%dx%d render, %dx%d output).\n",
+				renderW, renderH, displayW, displayH);
+			reportedSkip = true;
+		}
 		return false;
+	}
 
 	fb->GetRenderState()->EndRenderPass();
 	auto cmd = fb->GetCommands()->GetDrawCommands();
@@ -506,6 +597,12 @@ bool VkPostprocess::UpscaleSceneFSR()
 		.AddImage(&buffers->SceneColor, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false)
 		.AddImage(&buffers->SceneDepthStencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, false)
 		.Execute(cmd);
+
+	VkPPRenderState depthState(fb);
+	hw_fsr_depth_copy.Render(&depthState, renderW, renderH);
+	VkTextureImage* fsrDepth = fb->GetTextureManager()->GetTexture(PPTextureType::PPTexture, &hw_fsr_depth_copy.Texture);
+	if (!fsrDepth || !fsrDepth->Image)
+		return false;
 
 	// 2. Motion vectors from the scene depth (scene sub-rect at the internal resolution).
 	VkPPRenderState renderstate(fb);
@@ -537,8 +634,8 @@ bool VkPostprocess::UpscaleSceneFSR()
 	// 4. Dispatch.
 	const VkFSRImage color = MakeFSRImage(buffers->SceneColor.Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
 		buffers->SceneColor.Image->width, buffers->SceneColor.Image->height, VK_IMAGE_USAGE_SAMPLED_BIT);
-	const VkFSRImage depth = MakeFSRImage(buffers->SceneDepthStencil.Image->image, buffers->SceneDepthStencilFormat,
-		buffers->SceneDepthStencil.Image->width, buffers->SceneDepthStencil.Image->height, VK_IMAGE_USAGE_SAMPLED_BIT);
+	const VkFSRImage depth = MakeFSRImage(fsrDepth->Image->image, VK_FORMAT_R32_SFLOAT,
+		renderW, renderH, VK_IMAGE_USAGE_SAMPLED_BIT);
 	const VkFSRImage motionImage = MakeFSRImage(motion->Image->image, VK_FORMAT_R16G16_SFLOAT,
 		motion->Image->width, motion->Image->height, VK_IMAGE_USAGE_SAMPLED_BIT);
 	const VkFSRImage output = MakeFSRImage(FSROutput->Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -578,6 +675,12 @@ bool VkPostprocess::UpscaleSceneFSR()
 	mHavePrevViewProj = true;
 	mFSRRenderWidth = renderW;
 	mFSRRenderHeight = renderH;
+	if (!reportedActive)
+	{
+		Printf("AMD FSR 3 is processing frames (%dx%d -> %dx%d).\n", renderW, renderH, displayW, displayH);
+		reportedActive = true;
+		reportedSkip = false;
+	}
 	return true;
 }
 
