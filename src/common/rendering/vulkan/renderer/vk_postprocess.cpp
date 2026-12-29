@@ -435,10 +435,30 @@ void VkFSRBeginFrame(VulkanRenderDevice* fb)
 
 	const float scale = hw_FSRPresetScale(vk_fsr_preset);
 	const int renderW = max(1, (int)round(displayW / scale));
+	const int renderH = max(1, (int)round(displayH / scale));
+
+	// The FidelityFX Vulkan backend assumes a 32-bit sampled depth image. Some
+	// devices (and modded render paths that change buffer requirements) fall back
+	// to D24S8, which cannot be safely consumed by FSR. Keep the regular Vulkan
+	// path in that case instead of dispatching FSR with an incompatible resource.
+	const auto depthFormat = fb->GetBuffers()->SceneDepthStencilFormat;
+	if (depthFormat != VK_FORMAT_D32_SFLOAT_S8_UINT)
+	{
+		if (!warned)
+		{
+			Printf("AMD FSR unavailable: Vulkan scene depth format is not supported.\n");
+			warned = true;
+		}
+		return;
+	}
 
 	hw_fsr.scale = scale;
 	hw_fsr.active = true;
-	vkFSR.UpdateJitter(renderW, displayW, frameIndex);
+	if (!vkFSR.UpdateJitter(renderW, displayW, frameIndex))
+	{
+		hw_fsr.active = false;
+		return;
+	}
 	frameIndex++;
 }
 
@@ -472,6 +492,11 @@ bool VkPostprocess::UpscaleSceneFSR()
 	const int renderH = hw_fsr.renderHeight;
 	const int displayW = vkFSR.DisplayWidth();
 	const int displayH = vkFSR.DisplayHeight();
+	if (buffers->SceneColor.Image->width < renderW || buffers->SceneColor.Image->height < renderH ||
+		buffers->SceneDepthStencil.Image->width < renderW || buffers->SceneDepthStencil.Image->height < renderH ||
+		buffers->SceneDepthStencilFormat != VK_FORMAT_D32_SFLOAT_S8_UINT ||
+		buffers->PipelineImage[0].Image->width != displayW || buffers->PipelineImage[0].Image->height != displayH)
+		return false;
 
 	fb->GetRenderState()->EndRenderPass();
 	auto cmd = fb->GetCommands()->GetDrawCommands();
