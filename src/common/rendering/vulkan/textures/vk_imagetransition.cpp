@@ -33,6 +33,10 @@ VkImageTransition& VkImageTransition::AddImage(VkTextureImage *image, VkImageLay
 
 	switch (image->Layout)
 	{
+	case VK_IMAGE_LAYOUT_GENERAL:
+		srcAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		srcStageMask |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+		break;
 	case VK_IMAGE_LAYOUT_UNDEFINED:
 		srcAccess = 0;
 		srcStageMask |= VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
@@ -68,8 +72,8 @@ VkImageTransition& VkImageTransition::AddImage(VkTextureImage *image, VkImageLay
 	switch (targetLayout)
 	{
 	case VK_IMAGE_LAYOUT_GENERAL:
-		dstAccess = 0;
-		dstStageMask |= VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+		dstAccess = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+		dstStageMask |= VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 		break;
 	case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
 		dstAccess = VK_ACCESS_TRANSFER_READ_BIT;

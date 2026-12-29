@@ -421,18 +421,6 @@ void VkFSRBeginFrame(VulkanRenderDevice* fb)
 	if (!vk_fsr)
 		return;
 
-	// Explicit mods with arbitrary assets remain out of this first rollout.
-	if (fsr_external_mods_loaded)
-	{
-		static bool warnedAboutMods = false;
-		if (!warnedAboutMods)
-		{
-			Printf("AMD FSR is disabled while explicit external mods are loaded.\n");
-			warnedAboutMods = true;
-		}
-		return;
-	}
-
 	const int displayW = fb->GetWidth();
 	const int displayH = fb->GetHeight();
 	if (displayW <= 0 || displayH <= 0)
@@ -642,11 +630,14 @@ bool VkPostprocess::UpscaleSceneFSR()
 		fb->GetCommands()->WaitForCommands(false);
 		VkFSRLog("output image: queue idle");
 		FSROutput.reset(new VkTextureImage());
+		FSRInitFramebuffer.reset();
+		FSRInitPass.reset();
+		FSRInitView.reset();
 		ImageBuilder outputBuilder;
 		outputBuilder
 			.Size(displayW, displayH)
 			.Format(VK_FORMAT_R16G16B16A16_SFLOAT)
-			.Usage(VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+			.Usage(VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)
 			.DebugName("FSROutput");
 		if (!outputBuilder.IsFormatSupported(fb->device.get(), 0))
 		{
@@ -656,50 +647,82 @@ bool VkPostprocess::UpscaleSceneFSR()
 		VkFSRLog("output image: creating RGBA16F %dx%d", displayW, displayH);
 		FSROutput->Image = outputBuilder.Create(fb->device.get());
 		VkFSRLog("output image: created successfully");
+		FSRInitView = ImageViewBuilder().Image(FSROutput->Image.get(), VK_FORMAT_R16G16B16A16_SFLOAT).Create(fb->device.get());
+		RenderPassBuilder initPassBuilder;
+		initPassBuilder.AddAttachment(VK_FORMAT_R16G16B16A16_SFLOAT, VK_SAMPLE_COUNT_1_BIT,
+			VK_ATTACHMENT_LOAD_OP_CLEAR, VK_ATTACHMENT_STORE_OP_STORE,
+			VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL);
+		initPassBuilder.AddExternalSubpassDependency(VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+			VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_SHADER_WRITE_BIT);
+		initPassBuilder.AddSubpass().AddSubpassColorAttachmentRef(0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+		FSRInitPass = initPassBuilder.Create(fb->device.get());
+		FSRInitFramebuffer = FramebufferBuilder().RenderPass(FSRInitPass.get()).AddAttachment(FSRInitView.get())
+			.Size(displayW, displayH).Create(fb->device.get());
+		RenderPassBegin().RenderPass(FSRInitPass.get()).RenderArea(0, 0, displayW, displayH)
+			.Framebuffer(FSRInitFramebuffer.get()).AddClearColor(0.f, 0.f, 0.f, 0.f).Execute(fb->GetCommands()->GetDrawCommands());
+		FSROutput->Layout = VK_IMAGE_LAYOUT_GENERAL;
+		VkFSRLog("output image initialized to GENERAL via render pass");
 	}
 
-	// 4. Layouts for the upscaler (scene inputs were already transitioned before the motion vector pass).
-	VkFSRLog("stage: output transition");
-	VkFSRLog("motion image transition: begin");
-	VkImageTransition()
-		.AddImage(motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false)
-		.Execute(cmd);
-	VkFSRLog("motion image transition: complete");
-
-	// The generic transition helper treats GENERAL as an idle layout (TOP_OF_PIPE,
-	// no destination access). FSR writes this image from a compute shader, so give
-	// the driver the actual destination access and stage for the storage image.
+	// 4. Explicitly transition all FSR resources and state that no queue-family transfer is involved.
+	VkFSRLog("stage: output compute barrier");
+	VkImageMemoryBarrier barrier = {};
+	auto initBarrier = [](VkImageMemoryBarrier& barrier, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
+		VkAccessFlags srcAccess, VkAccessFlags dstAccess)
+	{
+		barrier.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+		barrier.srcAccessMask = srcAccess;
+		barrier.dstAccessMask = dstAccess;
+		barrier.oldLayout = oldLayout;
+		barrier.newLayout = newLayout;
+		barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+		barrier.image = image;
+		barrier.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+		barrier.subresourceRange.baseMipLevel = 0;
+		barrier.subresourceRange.levelCount = 1;
+		barrier.subresourceRange.baseArrayLayer = 0;
+		barrier.subresourceRange.layerCount = 1;
+	};
 	VkImageLayout outputOldLayout = FSROutput->Layout;
 	VkAccessFlags outputSrcAccess = 0;
 	VkPipelineStageFlags outputSrcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-	if (outputOldLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
-	{
-		outputSrcAccess = VK_ACCESS_TRANSFER_READ_BIT;
-		outputSrcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
-	}
-	else if (outputOldLayout == VK_IMAGE_LAYOUT_GENERAL)
+	if (outputOldLayout == VK_IMAGE_LAYOUT_GENERAL)
 	{
 		outputSrcAccess = VK_ACCESS_SHADER_WRITE_BIT;
 		outputSrcStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
 	}
-	VkFSRLog("output storage transition: begin (old layout %d)", (int)outputOldLayout);
-	PipelineBarrier()
-		.AddImage(FSROutput->Image.get(), outputOldLayout, VK_IMAGE_LAYOUT_GENERAL,
-			outputSrcAccess, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
-		.Execute(cmd, outputSrcStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+	else if (outputOldLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+	{
+		outputSrcAccess = VK_ACCESS_TRANSFER_READ_BIT;
+		outputSrcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+	}
+	else if (outputOldLayout != VK_IMAGE_LAYOUT_UNDEFINED)
+	{
+		VkFSRLog("FSR rejected unsupported output layout %d", (int)outputOldLayout);
+		return false;
+	}
+	VkFSRLog("input textures are shader-read via render-pass final layout");
+	if (outputOldLayout != VK_IMAGE_LAYOUT_GENERAL)
+	{
+		initBarrier(barrier, FSROutput->Image->image, outputOldLayout, VK_IMAGE_LAYOUT_GENERAL,
+			outputSrcAccess, VK_ACCESS_SHADER_WRITE_BIT);
+		VkFSRLog("output barrier begin (old layout %d)", (int)outputOldLayout);
+		vkCmdPipelineBarrier(cmd->buffer, outputSrcStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+			0, 0, nullptr, 0, nullptr, 1, &barrier);
+		VkFSRLog("output compute barrier recorded");
+	}
 	FSROutput->Layout = VK_IMAGE_LAYOUT_GENERAL;
-	VkFSRLog("output storage transition: complete");
-	VkFSRLog("stage: output transition complete");
 
 	// 4. Dispatch.
 	const VkFSRImage color = MakeFSRImage(fsrColor->Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
-		renderW, renderH, VK_IMAGE_USAGE_SAMPLED_BIT);
+		renderW, renderH, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
 	const VkFSRImage depth = MakeFSRImage(fsrDepth->Image->image, VK_FORMAT_R32_SFLOAT,
-		renderW, renderH, VK_IMAGE_USAGE_SAMPLED_BIT);
+		renderW, renderH, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
 	const VkFSRImage motionImage = MakeFSRImage(motion->Image->image, VK_FORMAT_R16G16_SFLOAT,
-		motion->Image->width, motion->Image->height, VK_IMAGE_USAGE_SAMPLED_BIT);
+		motion->Image->width, motion->Image->height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
 	const VkFSRImage output = MakeFSRImage(FSROutput->Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
-		displayW, displayH, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+		displayW, displayH, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
 
 	VkFSRLog("stage: dispatch call");
 	VkFSRLog("dispatch render=%dx%d output=%dx%d reset=%d", renderW, renderH, displayW, displayH, mHavePrevViewProj ? 0 : 1);
@@ -707,6 +730,7 @@ bool VkPostprocess::UpscaleSceneFSR()
 	const float frameMs = static_cast<float>(GetDeltaTime()) * 1000.0f;
 	const bool ok = vkFSR.Dispatch(cmd->buffer, color, depth, motionImage, output, renderW, renderH, displayW, displayH, frameMs, reset,
 		screen->GetZNear(), screen->GetZFar(), hw_fsr.fovY);
+	VkFSRLog("stage: output transition complete");
 	if (!ok)
 	{
 		// Turn FSR off instead of leaving it armed for the next frame; the log says which call failed.

@@ -88,6 +88,9 @@ private:
 
 	// AMD FSR 3 state
 	std::unique_ptr<VkTextureImage> FSROutput;
+	std::unique_ptr<VulkanImageView> FSRInitView;
+	std::unique_ptr<VulkanRenderPass> FSRInitPass;
+	std::unique_ptr<VulkanFramebuffer> FSRInitFramebuffer;
 	float mPrevViewProj[16] = {};
 	bool mHavePrevViewProj = false;
 	int mFSRRenderWidth = 0;

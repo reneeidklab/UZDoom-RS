@@ -61,6 +61,7 @@ void VkPPRenderState::Draw()
 	key.Shader = fb->GetShaderManager()->GetVkShader(Shader);
 	key.SwapChain = (Output.Type == PPTextureType::SwapChain);
 	key.ShadowMapBuffers = ShadowMapBuffers;
+	key.ShaderReadOutput = ShaderReadOutput;
 	if (Output.Type == PPTextureType::PPTexture)
 		key.OutputFormat = fb->GetTextureManager()->GetTextureFormat(Output.Texture);
 	else if (Output.Type == PPTextureType::SwapChain)

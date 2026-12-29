@@ -97,6 +97,7 @@ public:
 		renderstate->Viewport.height = sceneHeight;
 		renderstate->SetInputSceneDepth(0, PPFilterMode::Nearest);
 		renderstate->SetOutputTexture(&Texture);
+		renderstate->SetShaderReadOutput();
 		renderstate->SetNoBlend();
 		renderstate->Draw();
 
@@ -148,6 +149,7 @@ public:
 		renderstate->Viewport = { 0, 0, width, height };
 		renderstate->SetInputSceneDepth(0, PPFilterMode::Nearest);
 		renderstate->SetOutputTexture(&Texture);
+		renderstate->SetShaderReadOutput();
 		renderstate->SetNoBlend();
 		renderstate->Draw();
 	}
@@ -182,6 +184,7 @@ public:
 		renderstate->Viewport = { 0, 0, width, height };
 		renderstate->SetInputSceneColor(0, PPFilterMode::Nearest);
 		renderstate->SetOutputTexture(&Texture);
+		renderstate->SetShaderReadOutput();
 		renderstate->SetNoBlend();
 		renderstate->Draw();
 	}

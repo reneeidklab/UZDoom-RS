@@ -135,6 +135,7 @@ public:
 		BlendMode = PPBlendMode();
 		Output = PPOutput();
 		ShadowMapBuffers = false;
+		ShaderReadOutput = false;
 	}
 
 	void SetInputTexture(int index, PPTexture *texture, PPFilterMode filter = PPFilterMode::Nearest, PPWrapMode wrap = PPWrapMode::Clamp)
@@ -194,6 +195,8 @@ public:
 		Output.Type = PPTextureType::PPTexture;
 		Output.Texture = texture;
 	}
+
+	void SetShaderReadOutput(bool enable = true) { ShaderReadOutput = enable; }
 
 	void SetOutputCurrent()
 	{
@@ -256,6 +259,7 @@ public:
 	PPBlendMode BlendMode;
 	PPOutput Output;
 	bool ShadowMapBuffers = false;
+	bool ShaderReadOutput = false;
 
 	float TimeDelta = 0.0f;
 	float Time = 0.0f;

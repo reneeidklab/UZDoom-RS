@@ -113,6 +113,7 @@ public:
 	VkFormat OutputFormat;
 	int SwapChain;
 	int ShadowMapBuffers;
+	int ShaderReadOutput;
 	WhichDepthStencil StencilTest;
 	VkSampleCountFlagBits Samples;
 

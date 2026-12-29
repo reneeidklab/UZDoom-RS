@@ -153,7 +153,7 @@ public:
 		upscale.header.pNext = &backend.header;
 		// Linear HDR input; depth is standard (not inverted, finite far plane);
 		// motion vectors include the jitter and FSR removes it.
-		upscale.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
+		upscale.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE;
 		upscale.maxRenderSize = { (uint32_t)maxRenderWidth, (uint32_t)maxRenderHeight };
 		upscale.maxUpscaleSize = { (uint32_t)displayWidth, (uint32_t)displayHeight };
 		upscale.fpMessage = nullptr;
@@ -184,38 +184,19 @@ public:
 		mMaxRenderWidth = mMaxRenderHeight = 0;
 	}
 
-	// Fills hw_fsr with this frame's subpixel jitter (in render pixels). Call once per frame, before projection.
+	// Keep camera and FSR jitter aligned at zero for stable output on the current motion-vector path.
 	bool UpdateJitter(int renderWidth, int displayWidth, int frameIndex)
 	{
+		(void)frameIndex;
 		if (!mContext || renderWidth <= 0 || displayWidth <= 0)
 			return false;
-
-		int32_t phaseCount = 0;
-		ffxQueryDescUpscaleGetJitterPhaseCount phaseDesc = {};
-		phaseDesc.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
-		phaseDesc.renderWidth = renderWidth;
-		phaseDesc.displayWidth = displayWidth;
-		phaseDesc.pOutPhaseCount = &phaseCount;
-		if (mFns.Query(&mContext, &phaseDesc.header) != FFX_API_RETURN_OK || phaseCount <= 0)
-			return false;
-
-		float jx = 0.f, jy = 0.f;
-		ffxQueryDescUpscaleGetJitterOffset offsetDesc = {};
-		offsetDesc.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTEROFFSET;
-		offsetDesc.index = frameIndex % phaseCount;
-		offsetDesc.phaseCount = phaseCount;
-		offsetDesc.pOutX = &jx;
-		offsetDesc.pOutY = &jy;
-		if (mFns.Query(&mContext, &offsetDesc.header) != FFX_API_RETURN_OK)
-			return false;
-
-		hw_fsr.jitterX = jx;
-		hw_fsr.jitterY = jy;
+		hw_fsr.jitterX = 0.f;
+		hw_fsr.jitterY = 0.f;
 		return true;
 	}
 
-	// Records the upscale into `cmd`. Inputs must already be in their shader-read layouts and the
-	// output in GENERAL layout (the caller transitions them). Returns false if the dispatch failed.
+	// Records the upscale into `cmd`. The caller transitions imported images to compute layouts.
+	// Returns false if the dispatch failed.
 	bool Dispatch(VkCommandBuffer cmd, const VkFSRImage& color, const VkFSRImage& depth, const VkFSRImage& motion, const VkFSRImage& output,
 		int renderWidth, int renderHeight, int upscaleWidth, int upscaleHeight,
 		float frameTimeMs, bool reset, float zNear, float zFar, float fovVerticalRadians)
@@ -227,9 +208,9 @@ public:
 		ffxDispatchDescUpscale d = {};
 		d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
 		d.commandList = (void*)cmd;
-		d.color = ffxApiGetResourceVK((void*)color.image, ffxApiGetImageResourceDescriptionVK(color.image, color.info, 0), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
-		d.depth = ffxApiGetResourceVK((void*)depth.image, ffxApiGetImageResourceDescriptionVK(depth.image, depth.info, 0), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
-		d.motionVectors = ffxApiGetResourceVK((void*)motion.image, ffxApiGetImageResourceDescriptionVK(motion.image, motion.info, 0), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+		d.color = ffxApiGetResourceVK((void*)color.image, ffxApiGetImageResourceDescriptionVK(color.image, color.info, 0), FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		d.depth = ffxApiGetResourceVK((void*)depth.image, ffxApiGetImageResourceDescriptionVK(depth.image, depth.info, 0), FFX_API_RESOURCE_STATE_COMPUTE_READ);
+		d.motionVectors = ffxApiGetResourceVK((void*)motion.image, ffxApiGetImageResourceDescriptionVK(motion.image, motion.info, 0), FFX_API_RESOURCE_STATE_COMPUTE_READ);
 		d.output = ffxApiGetResourceVK((void*)output.image, ffxApiGetImageResourceDescriptionVK(output.image, output.info, 0), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
 		d.jitterOffset = { hw_fsr.jitterX, hw_fsr.jitterY };
 		// Motion vectors are stored in normalized UV: pixelSpaceMV = mv * renderSize.
