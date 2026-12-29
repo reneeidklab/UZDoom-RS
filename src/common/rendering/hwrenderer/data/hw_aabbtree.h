@@ -51,6 +51,14 @@ struct AABBTreeLine
 	float dx, dy;
 };
 
+// Box shaped occluder, for example an actor that should cast a dynamic light shadow.
+// It is turned into four line segments in the tree.
+struct AABBOccluderBox
+{
+	float x, y;      // center in map units
+	float radius;    // half size in map units
+};
+
 class LevelAABBTree
 {
 protected:
@@ -79,6 +87,12 @@ public:
 	size_t DynamicLinesSize() const { return (treelines.Size() - dynamicStartLine) * sizeof(AABBTreeLine); }
 	size_t DynamicNodesOffset() const { return dynamicStartNode * sizeof(AABBTreeNode); }
 	size_t DynamicLinesOffset() const { return dynamicStartLine * sizeof(AABBTreeLine); }
+
+	// Maximum number of actor occluders. Each one uses four line segments.
+	static constexpr int MaxOccluderBoxes = 32;
+
+	// Sets the occluders that the next Update() moves into the tree. The default implementation ignores them.
+	virtual void SetOccluders(const TArray<AABBOccluderBox> &boxes) { }
 
 	virtual bool Update() = 0;
 

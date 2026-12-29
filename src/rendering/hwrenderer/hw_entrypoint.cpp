@@ -42,6 +42,7 @@
 #include "hwrenderer/scene/hw_portal.h"
 #include "hw_vrmodes.h"
 #include "hwrenderer/postprocessing/hw_fsr.h"
+#include "r_data/models.h"
 
 EXTERN_CVAR(Bool, cl_capfps)
 extern bool NoInterpolateView;
@@ -58,16 +59,57 @@ void CleanSWDrawer()
 #include "a_dynlight.h"
 
 
+// Boxes around every actor that casts a shadow. The lights are checked against these later.
+static TArray<hwrenderer::AABBOccluderBox> GatherShadowCasters(FLevelLocals *Level)
+{
+	TArray<hwrenderer::AABBOccluderBox> casters;
+	auto it = Level->GetThinkerIterator<AActor>();
+	AActor *th;
+	while (casters.Size() < (unsigned)hwrenderer::LevelAABBTree::MaxOccluderBoxes && (th = it.Next()) != nullptr)
+	{
+		if (!R_ShouldDrawSpriteShadow(th))
+			continue;
+		// Models have a dedicated projected-mesh shadow pass. A radius box in
+		// the shadow-map tree both loses the model silhouette and lets a model
+		// caster shadow its own pixels.
+		int sprite = th->sprite;
+		DVector2 scale = th->InterpolatedScale(0.0);
+		if (th->player) P_CheckPlayerSprite(th, sprite, scale);
+		if (!th->picnum.isValid() && FindModelFrame(th, sprite, th->frame, !!(th->flags & MF_DROPPED)))
+			continue;
+		const DVector3 pos = th->Pos();
+		casters.Push({ (float)pos.X, (float)pos.Y, (float)max(th->radius, 4.0) });
+	}
+	return casters;
+}
+
+// True if a shadow casting actor is close enough to the light to be seen in its shadow map.
+// Lights are not limited to the ones next to a one-sided wall for this, so actors in open rooms also cast shadows.
+static bool CasterNearLight(const TArray<hwrenderer::AABBOccluderBox> &casters, FDynamicLight *light)
+{
+	const double lr = light->GetRadius();
+	for (const auto &c : casters)
+	{
+		const double dx = light->X() - c.x;
+		const double dy = light->Y() - c.y;
+		const double reach = lr + c.radius;
+		if (dx * dx + dy * dy <= reach * reach)
+			return true;
+	}
+	return false;
+}
+
 void CollectLights(FLevelLocals* Level)
 {
 	IShadowMap* sm = &screen->mShadowMap;
+	const TArray<hwrenderer::AABBOccluderBox> casters = Level->aabbTree != nullptr ? GatherShadowCasters(Level) : TArray<hwrenderer::AABBOccluderBox>();
 	int lightindex = 0;
 
 	// Todo: this should go through the blockmap in a spiral pattern around the player so that closer lights are preferred.
 	for (auto light = Level->lights; light; light = light->next)
 	{
 		IShadowMap::LightsProcessed++;
-		if (light->IsShadowMapped() && light->IsActive() && lightindex < 1024)
+		if ((light->IsShadowMapped() || CasterNearLight(casters, light)) && light->IsActive() && lightindex < 1024)
 		{
 			IShadowMap::LightsShadowmapped++;
 
@@ -80,6 +122,29 @@ void CollectLights(FLevelLocals* Level)
 			light->mShadowmapIndex = 1024;
 		}
 
+	}
+
+	// Actors that cast a shadow and are close to a shadow mapped light become occluders in the level's AABB tree.
+	// A light then gets real shadows from them, instead of the flat sprite shadow drawn under the actor.
+	if (Level->aabbTree != nullptr)
+	{
+		TArray<hwrenderer::AABBOccluderBox> occluders;
+		for (const auto &caster : casters)
+		{
+			bool nearLight = false;
+			for (auto light = Level->lights; light != nullptr && !nearLight; light = light->next)
+			{
+				if (light->mShadowmapIndex >= 1024)
+					continue;
+				const double lr = light->GetRadius() + caster.radius;
+				const double dx = light->X() - caster.x;
+				const double dy = light->Y() - caster.y;
+				nearLight = dx * dx + dy * dy <= lr * lr;
+			}
+			if (nearLight)
+				occluders.Push(caster);
+		}
+		Level->aabbTree->SetOccluders(occluders);
 	}
 
 	for (; lightindex < 1024; lightindex++)

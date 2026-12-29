@@ -53,6 +53,8 @@
 #include "quaternion.h"
 
 #include "p_visualthinker.h"
+#include "p_trace.h"
+#include "a_dynlight.h"
 
 extern TArray<spritedef_t> sprites;
 extern TArray<spriteframe_t> SpriteFrames;
@@ -797,12 +799,78 @@ void HWSprite::PerformSpriteClipAdjustment(AActor *thing, const DVector2 &thingp
 //
 //==========================================================================
 
+//==========================================================================
+//
+// Offset of a flat sprite shadow. The shadow is cast away from the dynamic light that reaches the actor: the ray from
+// that light through the actor's centre is followed down to the floor. A wall in the way stops the shadow, so it lands
+// on the wall instead of being hidden behind it. Without a light the shadow stays under the actor.
+//
+//==========================================================================
+
+static DVector2 GetSpriteShadowOffset(FLevelLocals *Level, AActor *thing, const DVector3 &thingpos)
+{
+	const DVector3 center = thingpos + DVector3(0.0, 0.0, thing->Height * 0.5);
+	const double floorz = thing->floorz;
+
+	// Nearest active light that reaches the actor and is above its centre
+	FDynamicLight *best = nullptr;
+	double bestdist2 = 0.0;
+	for (auto light = Level->lights; light != nullptr; light = light->next)
+	{
+		const double r = light->GetRadius();
+		if (!light->IsActive() || r <= 0.0 || light->Z() <= center.Z)
+			continue;
+
+		const double dx = light->X() - center.X;
+		const double dy = light->Y() - center.Y;
+		const double dz = light->Z() - center.Z;
+		const double dist2 = dx * dx + dy * dy + dz * dz;
+		if (dist2 > r * r)
+			continue;
+
+		if (best == nullptr || dist2 < bestdist2)
+		{
+			best = light;
+			bestdist2 = dist2;
+		}
+	}
+	if (best == nullptr)
+		return DVector2(0.0, 0.0);
+
+	// Where the ray from the light through the actor's centre meets the floor plane
+	const double s = (best->Z() - floorz) / (best->Z() - center.Z);
+	if (s <= 0.0)
+		return DVector2(0.0, 0.0);
+
+	const double shadowX = best->X() + (center.X - best->X()) * s;
+	const double shadowY = best->Y() + (center.Y - best->Y()) * s;
+	const double offX = shadowX - thingpos.X;
+	const double offY = shadowY - thingpos.Y;
+	const double len = sqrt(offX * offX + offY * offY);
+	if (len <= 0.0)
+		return DVector2(0.0, 0.0);
+
+	// Stop the shadow at the first wall on its way, a little before the wall so it does not z-fight with it
+	FTraceResults res;
+	Trace(center, thing->Sector, DVector3(offX, offY, 0.0), len, ActorFlags::FromInt(0), ML_BLOCKEVERYTHING, thing, res);
+	double keep = len;
+	if (res.HitType == TRACE_HitWall)
+		keep = max(0.0, res.Fraction * len - 2.0);
+
+	const double f = keep / len;
+	return DVector2(offX * f, offY * f);
+}
+
 void HWSprite::Process(HWDrawInfo *di, AActor* thing, sector_t * sector, area_t in_area, int thruportal, bool isSpriteShadow)
 {
 	sector_t rs;
 	sector_t * rendersector;
 
 	if (thing == nullptr)
+		return;
+
+	// With the shadow map active, dynamic lights cast real shadows from the actors, so the flat sprite shadow is not drawn.
+	if (isSpriteShadow && screen->mShadowMap.Enabled() && di->Level->HasDynamicLights)
 		return;
 
 	// [ZZ] allow CustomSprite-style direct picnum specification
@@ -957,6 +1025,14 @@ void HWSprite::Process(HWDrawInfo *di, AActor* thing, sector_t * sector, area_t 
 	{
 		float fz = thing->GetBobOffset(Net_ModifyObjectFrac(thing, vp.TicFrac));
 		z += fz;
+	}
+
+	if (isSpriteShadow)
+	{
+		// Move the shadow away from the light that lights the actor, instead of leaving it under the actor
+		const DVector2 shadowoff = GetSpriteShadowOffset(di->Level, thing, thingpos);
+		x += float(shadowoff.X);
+		y += float(shadowoff.Y);
 	}
 
 	// don't bother drawing sprite shadows if this is a model (it will never look right)

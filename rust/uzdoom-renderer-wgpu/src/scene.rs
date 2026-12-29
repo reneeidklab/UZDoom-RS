@@ -14,6 +14,8 @@ pub struct RenderObject {
     pub material: Arc<Material>,
     pub material_buffer: MaterialBuffer,
     pub texture_bind_group: TextureBindGroup,
+    pub(crate) last_model: [[f32; 4]; 4],
+    pub(crate) last_material_color: [f32; 4],
 }
 
 pub struct Scene {
@@ -54,6 +56,10 @@ impl Scene {
             sampler,
         );
 
+        // ModelBuffer starts with the identity matrix; match its actual GPU contents so
+        // the first draw uploads non-identity transforms correctly.
+        let last_model = glam::Mat4::IDENTITY.to_cols_array_2d();
+        let last_material_color = material.base_color.to_array();
         self.objects.push(RenderObject {
             mesh,
             model,
@@ -61,6 +67,8 @@ impl Scene {
             material,
             material_buffer,
             texture_bind_group,
+            last_model,
+            last_material_color,
         });
     }
 

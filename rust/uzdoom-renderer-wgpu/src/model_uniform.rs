@@ -55,15 +55,22 @@ impl ModelBuffer {
         Self { buffer, bind_group }
     }
 
-    pub fn update(
+    /// Uploads the transform only when its value changes.
+    pub fn update_if_changed(
         &self,
         queue: &wgpu::Queue,
         uniform: &ModelUniform,
-    ) {
+        last_model: &mut [[f32; 4]; 4],
+    ) -> bool {
+        if *last_model == uniform.model {
+            return false;
+        }
         queue.write_buffer(
             &self.buffer,
             0,
             bytemuck::bytes_of(uniform),
         );
+        *last_model = uniform.model;
+        true
     }
 }

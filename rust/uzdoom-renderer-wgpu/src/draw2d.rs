@@ -2022,10 +2022,15 @@ fn make_texture(
         texture_binding_view_dimension: None,
     });
 
-    let mut pixels = std::borrow::Cow::Borrowed(rgba);
+    // Ping-pong two CPU buffers while building mip levels. A fresh allocation
+    // per level caused avoidable allocator churn for large texture sets.
+    let mut mip_a = Vec::new();
+    let mut mip_b = Vec::new();
+    let mut current_is_a = false;
     let (mut w, mut h) = (width, height);
     let levels = if mipmap { 32 - width.max(height).leading_zeros() } else { 1 };
     for level in 0..levels {
+        let pixels: &[u8] = if level == 0 { rgba } else if current_is_a { &mip_a } else { &mip_b };
         queue.write_texture(
             wgpu::TexelCopyTextureInfo { texture: &texture, mip_level: level,
                 origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
@@ -2035,19 +2040,16 @@ fn make_texture(
         );
         if level + 1 == levels { break; }
         let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        let mut next = vec![0u8; nw as usize * nh as usize * 4];
-        for y in 0..nh { for x in 0..nw {
-            let x0 = x * w / nw; let x1 = (x + 1) * w / nw;
-            let y0 = y * h / nh; let y1 = (y + 1) * h / nh;
-            for c in 0..4 {
-                let mut sum = 0u32;
-                for sy in y0..y1 { for sx in x0..x1 {
-                    sum += u32::from(pixels[((sy * w + sx) * 4 + c) as usize]);
-                }}
-                next[((y * nw + x) * 4 + c) as usize] = (sum / ((x1-x0)*(y1-y0))) as u8;
-            }
-        }}
-        pixels = std::borrow::Cow::Owned(next);
+        if level == 0 {
+            downsample_rgba(rgba, &mut mip_a, w, h, nw, nh);
+            current_is_a = true;
+        } else if current_is_a {
+            downsample_rgba(&mip_a, &mut mip_b, w, h, nw, nh);
+            current_is_a = false;
+        } else {
+            downsample_rgba(&mip_b, &mut mip_a, w, h, nw, nh);
+            current_is_a = true;
+        }
         w = nw; h = nh;
     }
 
@@ -2058,5 +2060,61 @@ fn make_texture(
         _texture: texture,
         bind_group,
         world_bind_group,
+    }
+}
+
+fn downsample_rgba(source: &[u8], destination: &mut Vec<u8>, width: u32, height: u32, out_width: u32, out_height: u32) {
+    destination.resize(out_width as usize * out_height as usize * 4, 0);
+    for y in 0..out_height { for x in 0..out_width {
+        let x0 = x * width / out_width; let x1 = (x + 1) * width / out_width;
+        let y0 = y * height / out_height; let y1 = (y + 1) * height / out_height;
+        for c in 0..4 {
+            let mut sum = 0u32;
+            for sy in y0..y1 { for sx in x0..x1 {
+                sum += u32::from(source[((sy * width + sx) * 4 + c) as usize]);
+            }}
+            destination[((y * out_width + x) * 4 + c) as usize] = (sum / ((x1-x0)*(y1-y0))) as u8;
+        }
+    }}
+}
+
+#[cfg(test)]
+mod mipmap_tests {
+    use super::downsample_rgba;
+
+    #[test]
+    fn reused_mipmap_buffers_match_reference_for_odd_dimensions() {
+        let (mut width, mut height) = (5u32, 3u32);
+        let mut source: Vec<u8> = (0..width * height * 4).map(|v| (v * 37 % 256) as u8).collect();
+        let mut scratch_a = Vec::new();
+        let mut scratch_b = Vec::new();
+        let mut current_is_a = false;
+
+        while width > 1 || height > 1 {
+            let (next_width, next_height) = ((width / 2).max(1), (height / 2).max(1));
+            let mut reference = vec![0; next_width as usize * next_height as usize * 4];
+            for y in 0..next_height { for x in 0..next_width {
+                let (x0, x1) = (x * width / next_width, (x + 1) * width / next_width);
+                let (y0, y1) = (y * height / next_height, (y + 1) * height / next_height);
+                for channel in 0..4 {
+                    let sum: u32 = (y0..y1).flat_map(|sy| (x0..x1).map(move |sx| sy * width + sx))
+                        .map(|pixel| u32::from(source[(pixel * 4 + channel) as usize])).sum();
+                    reference[((y * next_width + x) * 4 + channel) as usize] = (sum / ((x1-x0)*(y1-y0))) as u8;
+                }
+            }}
+
+            if current_is_a {
+                downsample_rgba(&source, &mut scratch_b, width, height, next_width, next_height);
+                assert_eq!(scratch_b, reference);
+                source.clone_from(&scratch_b);
+            } else {
+                downsample_rgba(&source, &mut scratch_a, width, height, next_width, next_height);
+                assert_eq!(scratch_a, reference);
+                source.clone_from(&scratch_a);
+            }
+            current_is_a = !current_is_a;
+            width = next_width;
+            height = next_height;
+        }
     }
 }

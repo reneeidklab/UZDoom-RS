@@ -31,6 +31,14 @@ impl Md3Animator {
 /// lu/lv/lindex (24..36) e bone bytes (36..44). Segue FModelVertex::Set e SetNormal.
 pub fn model_vertex_bytes(vertices: &[Vertex]) -> Vec<u8> {
     let mut out = Vec::with_capacity(vertices.len() * 44);
+    append_model_vertex_bytes(&mut out, vertices);
+    out
+}
+
+/// Appends the GPU representation to a caller-owned buffer so batches of model
+/// frames can be packed without allocating a temporary `Vec` for every frame.
+pub fn append_model_vertex_bytes(out: &mut Vec<u8>, vertices: &[Vertex]) {
+    out.reserve(vertices.len().saturating_mul(44));
     for v in vertices {
         let inx = ((v.normal[0] * 512.0) as i32).clamp(-512, 511);
         let iny = ((v.normal[1] * 512.0) as i32).clamp(-512, 511);
@@ -44,7 +52,6 @@ pub fn model_vertex_bytes(vertices: &[Vertex]) -> Vec<u8> {
         out.extend_from_slice(&(-1.0f32).to_ne_bytes());
         out.extend_from_slice(&[0u8; 8]);
     }
-    out
 }
 
 fn lerp3(a:[f32;3],b:[f32;3],t:f32)->[f32;3]{[a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t,a[2]+(b[2]-a[2])*t]}

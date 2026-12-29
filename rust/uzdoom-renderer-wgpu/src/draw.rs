@@ -14,19 +14,23 @@ pub fn draw_scene(
     queue: &Queue,
     surface: &Surface<'_>,
     pipeline: &RenderPipeline,
-    scene: &Scene,
+    scene: &mut Scene,
     depth_view: &TextureView,
     camera_bind_group: &BindGroup,
     light_bind_group: &BindGroup,
 ) -> DrawOutcome {
     // Atualiza o uniform individual de cada objeto.
-    for object in &scene.objects {
+    for object in &mut scene.objects {
         let mut uniform = ModelUniform::new();
         uniform.update(object.model.matrix());
 
-        object.model_buffer.update(queue, &uniform);
+        object.model_buffer.update_if_changed(queue, &uniform, &mut object.last_model);
 
-        object.material_buffer.update(queue, &object.material);
+        let color = object.material.base_color.to_array();
+        if color != object.last_material_color {
+            object.material_buffer.update(queue, &object.material);
+            object.last_material_color = color;
+        }
     }
 
     let frame = match surface.get_current_texture() {

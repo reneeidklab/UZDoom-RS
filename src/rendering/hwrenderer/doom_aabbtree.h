@@ -27,13 +27,20 @@ public:
 	// Constructs a tree for the current level
 	DoomLevelAABBTree(FLevelLocals *lev);
 	bool Update() override;
+	void SetOccluders(const TArray<hwrenderer::AABBOccluderBox> &boxes) override;
 
 private:
 	bool GenerateTree(const FVector2 *centroids, bool dynamicsubtree);
 
 	// Generate a tree node and its children recursively
 	int GenerateTreeNode(int *treelines, int num_lines, const FVector2 *centroids, int *work_buffer);
+	// Builds a balanced subtree over the occluder line slots first..first+count-1 and returns its node index.
+	int BuildOccluderNode(int first, int count);
 
 	TArray<int> mapLines;
+	// First treeline index of the actor occluder slots. They come after the level lines.
+	int occluderStartLine = 0;
+	// Geometry the occluder slots should have after the next Update()
+	TArray<hwrenderer::AABBTreeLine> occluderTarget;
 	FLevelLocals *Level;
 };

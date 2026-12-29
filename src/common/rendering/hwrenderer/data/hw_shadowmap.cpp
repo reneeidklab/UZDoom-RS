@@ -100,8 +100,8 @@ bool IShadowMap::PerformUpdate()
 	if (CollectLights != nullptr)
 	{
 		UpdateCycles.Clock();
-		UploadAABBTree();
 		UploadLights();
+		UploadAABBTree();
 		return true;
 	}
 	return false;

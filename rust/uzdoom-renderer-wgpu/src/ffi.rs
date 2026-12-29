@@ -766,7 +766,9 @@ pub extern "C" fn uzrs_md3_create(ctx: *mut WgpuFfiContext, name: *const std::ff
         let Ok(model) = load_model(name, bytes) else { set_last_error("md3: falha ao ler o modelo"); return; };
         let Ok(animator) = Md3Animator::new(model, fps) else { set_last_error("md3: animação inválida"); return; };
         let mut vertices = Vec::new();
-        for frame in &animator.model.frames { vertices.extend_from_slice(&crate::model_loader::model_vertex_bytes(frame)); }
+        let frame_vertex_count = animator.model.frames.first().map_or(0, Vec::len);
+        vertices.reserve(frame_vertex_count.saturating_mul(animator.model.frames.len()).saturating_mul(44));
+        for frame in &animator.model.frames { crate::model_loader::append_model_vertex_bytes(&mut vertices, frame); }
         let vb = c.renderer.create_buffer(&c.device, BufferKind::Vertex, vertices.len() as u64);
         let ib = c.renderer.create_buffer(&c.device, BufferKind::Index, (animator.model.indices.len() * 4) as u64);
         c.renderer.write_buffer(&c.queue, vb, 0, &vertices);

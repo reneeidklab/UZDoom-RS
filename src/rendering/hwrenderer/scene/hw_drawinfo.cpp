@@ -581,7 +581,6 @@ void HWDrawInfo::RenderScene(FRenderState &state)
 	}
 
 	screen->mBones->Map();
-	drawlists[GLDL_MODELS].Draw(this, state, false);
 	// Shadow casters are gathered independently of the BSP's visible actor
 	// lists. A model outside the view can still project onto a visible floor.
 	const double shadowDistance = ModelShadowDrawDistance();
@@ -622,6 +621,9 @@ void HWDrawInfo::RenderScene(FRenderState &state)
 		drawCasters(clientActors);
 		state.SetVertexBuffer(screen->mVertexData);
 	}
+	// Draw projected mesh shadows before opaque models. The caster's model
+	// then wins the depth test over its own shadow.
+	drawlists[GLDL_MODELS].Draw(this, state, false);
 	screen->mBones->Unmap();
 
 	state.SetRenderStyle(STYLE_Translucent);

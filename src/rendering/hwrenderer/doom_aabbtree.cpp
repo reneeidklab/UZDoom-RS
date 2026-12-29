@@ -20,6 +20,17 @@
 
 using namespace hwrenderer;
 
+// Placeholder for an unused occluder slot: a zero length segment far outside the level. It is never hit by a ray.
+static AABBTreeLine FarAwayLine()
+{
+	AABBTreeLine line;
+	line.x = -1.0e6f;
+	line.y = -1.0e6f;
+	line.dx = 0.0f;
+	line.dy = 0.0f;
+	return line;
+}
+
 DoomLevelAABBTree::DoomLevelAABBTree(FLevelLocals *lev)
 {
 	Level = lev;
@@ -57,8 +68,33 @@ DoomLevelAABBTree::DoomLevelAABBTree(FLevelLocals *lev)
 		nodes.Push({ aabb_min, aabb_max, staticroot, dynamicroot });
 	}
 
+	// Actor occluder slots (see SetOccluders). Their tree nodes come after the shared root, so they are part of the
+	// dynamic subtree and get uploaded with it. Their line slots are placed after the level lines below.
+	occluderStartLine = mapLines.Size();
+	const int occluderLineCount = MaxOccluderBoxes * 4;
+	occluderTarget.Resize(occluderLineCount);
+	for (int i = 0; i < occluderLineCount; i++)
+		occluderTarget[i] = FarAwayLine();
+
+	if (nodes.Size() > 0)
+	{
+		int oldroot = (int)nodes.Size() - 1;
+		int occroot = BuildOccluderNode(occluderStartLine, occluderLineCount);
+
+		FVector2 aabb_min, aabb_max;
+		const auto &a = nodes[oldroot];
+		const auto &b = nodes[occroot];
+		aabb_min.X = min(a.aabb_left, b.aabb_left);
+		aabb_min.Y = min(a.aabb_top, b.aabb_top);
+		aabb_max.X = max(a.aabb_right, b.aabb_right);
+		aabb_max.Y = max(a.aabb_bottom, b.aabb_bottom);
+		nodes.Push({ aabb_min, aabb_max, oldroot, occroot });
+	}
+
 	// Add the lines referenced by the leaf nodes
-	treelines.Resize(mapLines.Size());
+	treelines.Resize(occluderStartLine + MaxOccluderBoxes * 4);
+	for (int i = occluderStartLine; i < (int)treelines.Size(); i++)
+		treelines[i] = FarAwayLine();
 	for (unsigned int i = 0; i < mapLines.Size(); i++)
 	{
 		const auto &line = Level->lines[mapLines[i]];
@@ -151,9 +187,101 @@ bool DoomLevelAABBTree::Update()
 			}
 		}
 	}
+	// Move the actor occluder slots onto their targets. This is the same as the level lines above, except that the
+	// geometry comes from SetOccluders() instead of the map.
+	for (int i = 0; i < (int)occluderTarget.Size(); i++)
+	{
+		const int line = occluderStartLine + i;
+		const AABBTreeLine &target = occluderTarget[i];
+		if (!memcmp(&treelines[line], &target, sizeof(AABBTreeLine)))
+			continue;
+
+		TArray<int> path = FindNodePath(line, nodes.Size() - 1);
+		if (path.Size() == 0)
+			continue;
+
+		float x1 = target.x;
+		float y1 = target.y;
+		float x2 = target.x + target.dx;
+		float y2 = target.y + target.dy;
+
+		int nodeIndex = path[0];
+		nodes[nodeIndex].aabb_left = min(x1, x2);
+		nodes[nodeIndex].aabb_right = max(x1, x2);
+		nodes[nodeIndex].aabb_top = min(y1, y2);
+		nodes[nodeIndex].aabb_bottom = max(y1, y2);
+
+		for (unsigned int j = 1; j < path.Size(); j++)
+		{
+			auto &cur = nodes[path[j]];
+			const auto &left = nodes[cur.left_node];
+			const auto &right = nodes[cur.right_node];
+			cur.aabb_left = min(left.aabb_left, right.aabb_left);
+			cur.aabb_top = min(left.aabb_top, right.aabb_top);
+			cur.aabb_right = max(left.aabb_right, right.aabb_right);
+			cur.aabb_bottom = max(left.aabb_bottom, right.aabb_bottom);
+		}
+
+		treelines[line] = target;
+		modified = true;
+	}
+
 	return modified;
 }
 
+
+void DoomLevelAABBTree::SetOccluders(const TArray<AABBOccluderBox> &boxes)
+{
+	const int count = min((int)boxes.Size(), MaxOccluderBoxes);
+	for (int b = 0; b < MaxOccluderBoxes; b++)
+	{
+		if (b >= count)
+		{
+			for (int e = 0; e < 4; e++)
+				occluderTarget[b * 4 + e] = FarAwayLine();
+			continue;
+		}
+
+		// The four edges of the square around the actor
+		const auto &box = boxes[b];
+		const float x1 = box.x - box.radius, y1 = box.y - box.radius;
+		const float x2 = box.x + box.radius, y2 = box.y + box.radius;
+		const float corners[5][2] = { { x1, y1 }, { x2, y1 }, { x2, y2 }, { x1, y2 }, { x1, y1 } };
+		for (int e = 0; e < 4; e++)
+		{
+			AABBTreeLine &line = occluderTarget[b * 4 + e];
+			line.x = corners[e][0];
+			line.y = corners[e][1];
+			line.dx = corners[e + 1][0] - corners[e][0];
+			line.dy = corners[e + 1][1] - corners[e][1];
+		}
+	}
+}
+
+// Builds a balanced subtree over the occluder slots and returns the index of its root node.
+// The leaves start as the far away placeholder, so the bounds of the nodes are set by Update().
+int DoomLevelAABBTree::BuildOccluderNode(int first, int count)
+{
+	if (count == 1)
+	{
+		AABBTreeLine far = FarAwayLine();
+		FVector2 p(far.x, far.y);
+		nodes.Push(AABBTreeNode(p, p, first));
+		return (int)nodes.Size() - 1;
+	}
+
+	int half = count / 2;
+	int left = BuildOccluderNode(first, half);
+	int right = BuildOccluderNode(first + half, count - half);
+
+	FVector2 aabb_min, aabb_max;
+	aabb_min.X = min(nodes[left].aabb_left, nodes[right].aabb_left);
+	aabb_min.Y = min(nodes[left].aabb_top, nodes[right].aabb_top);
+	aabb_max.X = max(nodes[left].aabb_right, nodes[right].aabb_right);
+	aabb_max.Y = max(nodes[left].aabb_bottom, nodes[right].aabb_bottom);
+	nodes.Push(AABBTreeNode(aabb_min, aabb_max, left, right));
+	return (int)nodes.Size() - 1;
+}
 
 int DoomLevelAABBTree::GenerateTreeNode(int *lines, int num_lines, const FVector2 *centroids, int *work_buffer)
 {

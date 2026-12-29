@@ -241,33 +241,65 @@ static ModelShadowInfo ComputeModelShadow(FLevelLocals *Level, AActor *actor)
 
 // Test in map coordinates. The trace follows sector openings and solid
 // 3D floors, independently of the camera's visible geometry.
-static bool ModelShadowPathBlocked(AActor *actor, const DVector3 &start, const DVector3 &end)
+static bool ModelShadowPathBlocked(AActor *actor, const DVector3 &start, const DVector3 &end, FTraceResults *results = nullptr)
 {
 	const DVector3 delta = end - start;
 	const double length = delta.Length();
 	if (length < 0.01 || !actor->Sector) return false;
 	auto *subsector = actor->Level->PointInRenderSubsector(start);
 	if (!subsector || !subsector->sector) return true;
-	auto *sector = subsector->sector;
-	FTraceResults hit;
-	return Trace(start, sector, delta * (1.0 / length), length, 0, ML_BLOCKEVERYTHING,
-		actor, hit, TRACE_PortalRestrict);
+	FTraceResults local{};
+	const bool blocked = Trace(start, subsector->sector, delta * (1.0 / length), length, 0, ML_BLOCKEVERYTHING,
+		actor, local, TRACE_PortalRestrict);
+	if (results) *results = local;
+	return blocked;
 }
 
-// Reject projections whose centre line crosses solid geometry. Work slightly
-// above the receiver so the floor itself does not count as an obstruction.
-static bool ModelShadowCrossesWall(AActor *actor, const ModelShadowPlane &plane,
-	const DVector3 &source, bool point)
+enum class ModelShadowReceiverType { Blocked, Floor, Wall };
+
+// Turn the first blocking linedef into a vertical receiver plane. The projected
+// mesh can then land on that wall instead of dropping the whole shadow pass.
+static ModelShadowPlane ModelShadowWallPlane(const line_t *line, const DVector3 &hit, const DVector3 &source)
 {
+	const double dx = line->v2->fX() - line->v1->fX();
+	const double dy = line->v2->fY() - line->v1->fY();
+	const double length = hypot(dx, dy);
+	if (length < 1e-6) return {{ 0.0, 1.0, 0.0, -hit.Y - MODEL_SHADOW_LIFT }};
+	double nx = dy / length;
+	double ny = -dx / length;
+	// Keep the lift on the side containing the light/source.
+	if (nx * (source.X - hit.X) + ny * (source.Z - hit.Z) < 0.0)
+	{
+		nx = -nx;
+		ny = -ny;
+	}
+	const double x = line->v1->fX();
+	const double y = line->v1->fY();
+	return {{ nx, 0.0, ny, -nx * x - ny * y - MODEL_SHADOW_LIFT }};
+}
+
+// Find where the caster's centre projection first meets a receiver. A linedef
+// hit becomes a wall plane; other blocking geometry still rejects the pass.
+static ModelShadowReceiverType ModelShadowReceiver(AActor *actor, const ModelShadowPlane &floorPlane,
+	const DVector3 &source, bool point, ModelShadowPlane &receiver)
+{
+	receiver = floorPlane;
 	const DVector3 top(actor->X(), actor->Z() + actor->Height, actor->Y());
 	const DVector3 dir = point ? top - source : source;
-	const double denom = plane.p[0] * dir.X + plane.p[1] * dir.Y + plane.p[2] * dir.Z;
-	if (fabs(denom) < 1e-6) return true;
-	const double height = plane.p[0] * top.X + plane.p[1] * top.Y + plane.p[2] * top.Z + plane.p[3];
+	const double denom = floorPlane.p[0] * dir.X + floorPlane.p[1] * dir.Y + floorPlane.p[2] * dir.Z;
+	if (fabs(denom) < 1e-6) return ModelShadowReceiverType::Blocked;
+	const double height = floorPlane.p[0] * top.X + floorPlane.p[1] * top.Y + floorPlane.p[2] * top.Z + floorPlane.p[3];
 	const double t = std::max(0.0, -height / denom);
 	const DVector3 start(actor->X(), actor->Y(), actor->floorz + 2.0);
 	const DVector3 end(top.X + dir.X * t, top.Z + dir.Z * t, top.Y + dir.Y * t + 2.0);
-	return ModelShadowPathBlocked(actor, start, end);
+	FTraceResults hit{};
+	if (!ModelShadowPathBlocked(actor, start, end, &hit))
+		return ModelShadowReceiverType::Floor;
+	if (hit.HitType != TRACE_HitWall || hit.Line == nullptr)
+		return ModelShadowReceiverType::Blocked;
+	receiver = ModelShadowWallPlane(hit.Line, DVector3(hit.HitPos.X, hit.HitPos.Z, hit.HitPos.Y),
+		point ? source : DVector3(-source.X, -source.Y, -source.Z));
+	return ModelShadowReceiverType::Wall;
 }
 
 // Normalised weight of pass i (Gaussian in the Vogel disk radius, heavier at the centre of the light direction).
@@ -395,18 +427,22 @@ void RenderModelShadow(FModelRenderer *renderer, float x, float y, float z, FSpr
 			const DVector3 centre(actor->X(), actor->Y(), actor->Z() + actor->Height * 0.5);
 			if (ModelShadowPathBlocked(actor, centre, DVector3(lightGL.X, lightGL.Z, lightGL.Y)))
 				continue;
-			if (ModelShadowCrossesWall(actor, plane, lightGL, true))
+			ModelShadowPlane receiver;
+			const auto receiverType = ModelShadowReceiver(actor, plane, lightGL, true, receiver);
+			if (receiverType == ModelShadowReceiverType::Blocked)
 				continue;
-			shadowMatrix = ShadowProjectionMatrix(plane, lightGL, true);
+			shadowMatrix = ShadowProjectionMatrix(receiver, lightGL, true);
 		}
 		else
 		{
 			const DVector3 dir = ModelShadowSampleDir(shadow.dir, i, samples);
 			if (plane.p[0] * dir.X + plane.p[1] * dir.Y + plane.p[2] * dir.Z >= -0.0001)
 				continue;
-			if (ModelShadowCrossesWall(actor, plane, dir, false))
+			ModelShadowPlane receiver;
+			const auto receiverType = ModelShadowReceiver(actor, plane, dir, false, receiver);
+			if (receiverType == ModelShadowReceiverType::Blocked)
 				continue;
-			shadowMatrix = ShadowProjectionMatrix(plane, dir, false);
+			shadowMatrix = ShadowProjectionMatrix(receiver, dir, false);
 		}
 		shadowMatrix.multMatrix(objectToWorldMatrix);
 		renderer->BeginDrawModel(actor->RenderStyle, shadowFlags, shadowMatrix, orientation < 0);
