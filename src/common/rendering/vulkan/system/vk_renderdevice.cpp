@@ -272,6 +272,7 @@ void VulkanRenderDevice::PostProcessScene(bool swscene, int fixedcm, float flash
 		}
 		catch (...)
 		{
+			VkFSRReportException("UpscaleSceneFSR");
 			VkFSRDisable("upscale");
 			upscaled = false;
 		}
@@ -472,6 +473,7 @@ void VulkanRenderDevice::BeginFrame()
 	}
 	catch (...)
 	{
+		VkFSRReportException("VkFSRBeginFrame");
 		VkFSRDisable("frame setup");
 	}
 	SetViewportRects(nullptr);

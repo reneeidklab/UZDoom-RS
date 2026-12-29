@@ -43,6 +43,8 @@ void VkFSRBeginFrame(VulkanRenderDevice* fb);
 void VkFSRShutdown();
 // Turns FSR off for the rest of the session after an error, so the renderer keeps running without it.
 void VkFSRDisable(const char* reason);
+// Writes to fsr_trace.log that an exception was caught in FSR code; the last "stage:" line says where.
+void VkFSRReportException(const char* where);
 
 class VkTextureImage;
 

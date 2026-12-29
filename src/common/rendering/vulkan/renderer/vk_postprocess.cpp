@@ -515,12 +515,18 @@ void VkFSRShutdown()
 	vkFSR.Destroy();
 }
 
+void VkFSRReportException(const char* where)
+{
+	VkFSRLog("exception caught in %s; FSR will be turned off", where);
+}
+
 void VkFSRDisable(const char* reason)
 {
 	hw_fsr.active = false;
 	hw_fsr.renderWidth = 0;
 	hw_fsr.renderHeight = 0;
 	vk_fsr = false;
+	VkFSRLog("AMD FSR disabled after error: %s", reason);
 	Printf("AMD FSR was turned off after an error (%s). The renderer keeps running without it.\n", reason);
 }
 
@@ -594,21 +600,25 @@ bool VkPostprocess::UpscaleSceneFSR()
 		return false;
 	}
 
+	VkFSRLog("stage: end render pass");
 	fb->GetRenderState()->EndRenderPass();
 	auto cmd = fb->GetCommands()->GetDrawCommands();
 
+	VkFSRLog("stage: scene transition");
 	// 1. Scene inputs to read-only layouts first: the motion vector pass samples the depth buffer.
 	VkImageTransition()
 		.AddImage(&buffers->SceneColor, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false)
 		.AddImage(&buffers->SceneDepthStencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, false)
 		.Execute(cmd);
 
+	VkFSRLog("stage: depth copy");
 	VkPPRenderState depthState(fb);
 	hw_fsr_depth_copy.Render(&depthState, renderW, renderH);
 	VkTextureImage* fsrDepth = fb->GetTextureManager()->GetTexture(PPTextureType::PPTexture, &hw_fsr_depth_copy.Texture);
 	if (!fsrDepth || !fsrDepth->Image)
 		return false;
 
+	VkFSRLog("stage: color copy");
 	VkPPRenderState colorState(fb);
 	hw_fsr_color_copy.Render(&colorState, renderW, renderH);
 	VkTextureImage* fsrColor = fb->GetTextureManager()->GetTexture(PPTextureType::PPTexture, &hw_fsr_color_copy.Texture);
@@ -616,6 +626,7 @@ bool VkPostprocess::UpscaleSceneFSR()
 		return false;
 
 	// 2. Motion vectors from the scene depth (scene sub-rect at the internal resolution).
+	VkFSRLog("stage: motion vectors");
 	VkPPRenderState renderstate(fb);
 	const float* prev = mHavePrevViewProj ? mPrevViewProj : hw_fsr.viewProj;
 	hw_motionvectors.Render(&renderstate, renderW, renderH, hw_fsr.invViewProj, prev);
@@ -624,23 +635,61 @@ bool VkPostprocess::UpscaleSceneFSR()
 		return false;
 
 	// 2. Output image at display resolution (storage-capable). Recreated on size change.
+	VkFSRLog("stage: output image");
 	if (!FSROutput || !FSROutput->Image || FSROutput->Image->width != displayW || FSROutput->Image->height != displayH)
 	{
+		VkFSRLog("output image: waiting for queued Vulkan work");
 		fb->GetCommands()->WaitForCommands(false);
+		VkFSRLog("output image: queue idle");
 		FSROutput.reset(new VkTextureImage());
-		FSROutput->Image = ImageBuilder()
+		ImageBuilder outputBuilder;
+		outputBuilder
 			.Size(displayW, displayH)
 			.Format(VK_FORMAT_R16G16B16A16_SFLOAT)
 			.Usage(VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
-			.DebugName("FSROutput")
-			.Create(fb->device.get());
+			.DebugName("FSROutput");
+		if (!outputBuilder.IsFormatSupported(fb->device.get(), 0))
+		{
+			VkFSRLog("output image: RGBA16F storage/sampled/transfer usage unsupported at %dx%d", displayW, displayH);
+			return false;
+		}
+		VkFSRLog("output image: creating RGBA16F %dx%d", displayW, displayH);
+		FSROutput->Image = outputBuilder.Create(fb->device.get());
+		VkFSRLog("output image: created successfully");
 	}
 
 	// 4. Layouts for the upscaler (scene inputs were already transitioned before the motion vector pass).
+	VkFSRLog("stage: output transition");
+	VkFSRLog("motion image transition: begin");
 	VkImageTransition()
 		.AddImage(motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false)
-		.AddImage(FSROutput.get(), VK_IMAGE_LAYOUT_GENERAL, true)
 		.Execute(cmd);
+	VkFSRLog("motion image transition: complete");
+
+	// The generic transition helper treats GENERAL as an idle layout (TOP_OF_PIPE,
+	// no destination access). FSR writes this image from a compute shader, so give
+	// the driver the actual destination access and stage for the storage image.
+	VkImageLayout outputOldLayout = FSROutput->Layout;
+	VkAccessFlags outputSrcAccess = 0;
+	VkPipelineStageFlags outputSrcStage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+	if (outputOldLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
+	{
+		outputSrcAccess = VK_ACCESS_TRANSFER_READ_BIT;
+		outputSrcStage = VK_PIPELINE_STAGE_TRANSFER_BIT;
+	}
+	else if (outputOldLayout == VK_IMAGE_LAYOUT_GENERAL)
+	{
+		outputSrcAccess = VK_ACCESS_SHADER_WRITE_BIT;
+		outputSrcStage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+	}
+	VkFSRLog("output storage transition: begin (old layout %d)", (int)outputOldLayout);
+	PipelineBarrier()
+		.AddImage(FSROutput->Image.get(), outputOldLayout, VK_IMAGE_LAYOUT_GENERAL,
+			outputSrcAccess, VK_ACCESS_SHADER_WRITE_BIT, VK_IMAGE_ASPECT_COLOR_BIT)
+		.Execute(cmd, outputSrcStage, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+	FSROutput->Layout = VK_IMAGE_LAYOUT_GENERAL;
+	VkFSRLog("output storage transition: complete");
+	VkFSRLog("stage: output transition complete");
 
 	// 4. Dispatch.
 	const VkFSRImage color = MakeFSRImage(fsrColor->Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
@@ -652,12 +701,18 @@ bool VkPostprocess::UpscaleSceneFSR()
 	const VkFSRImage output = MakeFSRImage(FSROutput->Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
 		displayW, displayH, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
 
+	VkFSRLog("stage: dispatch call");
+	VkFSRLog("dispatch render=%dx%d output=%dx%d reset=%d", renderW, renderH, displayW, displayH, mHavePrevViewProj ? 0 : 1);
 	const bool reset = !mHavePrevViewProj || mFSRRenderWidth != renderW || mFSRRenderHeight != renderH;
 	const float frameMs = static_cast<float>(GetDeltaTime()) * 1000.0f;
 	const bool ok = vkFSR.Dispatch(cmd->buffer, color, depth, motionImage, output, renderW, renderH, displayW, displayH, frameMs, reset,
 		screen->GetZNear(), screen->GetZFar(), hw_fsr.fovY);
 	if (!ok)
+	{
+		// Turn FSR off instead of leaving it armed for the next frame; the log says which call failed.
+		VkFSRDisable("FidelityFX dispatch returned an error, see fsr_trace.log");
 		return false;
+	}
 
 	// Preserve the rest of the scene image and replace only the upscaled viewport.
 	BlitSceneToPostprocess();

@@ -32,6 +32,41 @@
 
 #include "hwrenderer/postprocessing/hw_fsr.h"
 
+#include <cstdarg>
+#include <cstdio>
+#include <string>
+
+// Appends one line to fsr_trace.log next to the executable. The file is opened and closed on every
+// call, so each line reaches the disk even if the process dies right after. The game's own console
+// output is lost on a hard crash, which is why this exists.
+inline void VkFSRLog(const char* fmt, ...)
+{
+	char exePath[MAX_PATH] = {};
+	GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+	std::string path(exePath);
+	size_t slash = path.find_last_of("\\/");
+	path = (slash == std::string::npos ? std::string() : path.substr(0, slash + 1)) + "fsr_trace.log";
+
+	FILE* f = fopen(path.c_str(), "a");
+	if (!f)
+		return;
+	SYSTEMTIME st;
+	GetLocalTime(&st);
+	fprintf(f, "[%02u:%02u:%02u.%03u] ", (unsigned)st.wHour, (unsigned)st.wMinute, (unsigned)st.wSecond, (unsigned)st.wMilliseconds);
+	va_list args;
+	va_start(args, fmt);
+	vfprintf(f, fmt, args);
+	va_end(args);
+	fprintf(f, "\n");
+	fclose(f);
+}
+
+// Receives error and warning text from the FidelityFX runtime (registered with ffxConfigure).
+inline void VkFSRDllMessage(uint32_t type, const wchar_t* message)
+{
+	VkFSRLog("  FidelityFX %s: %ls", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning", message ? message : L"(null)");
+}
+
 // Images used by one upscale dispatch. Each needs its VkImageCreateInfo for the FSR resource description.
 struct VkFSRImage
 {
@@ -46,6 +81,7 @@ struct FsrFunctions
 	PfnFfxDestroyContext DestroyContext = nullptr;
 	PfnFfxQuery Query = nullptr;
 	PfnFfxDispatch Dispatch = nullptr;
+	PfnFfxConfigure Configure = nullptr;
 };
 
 class VkFSR
@@ -72,6 +108,7 @@ public:
 		mFns.DestroyContext = (PfnFfxDestroyContext)GetProcAddress(mModule, "ffxDestroyContext");
 		mFns.Query = (PfnFfxQuery)GetProcAddress(mModule, "ffxQuery");
 		mFns.Dispatch = (PfnFfxDispatch)GetProcAddress(mModule, "ffxDispatch");
+		mFns.Configure = (PfnFfxConfigure)GetProcAddress(mModule, "ffxConfigure");
 		if (!mFns.CreateContext || !mFns.DestroyContext || !mFns.Query || !mFns.Dispatch)
 		{
 			mLoadError = ERROR_PROC_NOT_FOUND;
@@ -79,6 +116,11 @@ public:
 			mModule = nullptr;
 			return false;
 		}
+		VkFSRLog("Loaded FidelityFX loader DLL (ffxConfigure %s).", mFns.Configure ? "present" : "missing");
+
+		// Do not install the FidelityFX global debug callback here. Some Vulkan
+		// drivers (notably AMDVLK) can fault inside ffxConfigure during startup.
+		// The explicit FSR trace below remains available for our own call stages.
 		return true;
 	}
 
@@ -116,8 +158,10 @@ public:
 		upscale.maxUpscaleSize = { (uint32_t)displayWidth, (uint32_t)displayHeight };
 		upscale.fpMessage = nullptr;
 
+		VkFSRLog("ffxCreateContext upscale %dx%d (max render %dx%d)", displayWidth, displayHeight, maxRenderWidth, maxRenderHeight);
 		ffxReturnCode_t rc = mFns.CreateContext(&mContext, &upscale.header, nullptr);
 		mCreateError = rc;
+		VkFSRLog("ffxCreateContext returned %u", (unsigned)rc);
 		if (rc != FFX_API_RETURN_OK || !mContext)
 		{
 			mContext = nullptr;
@@ -203,7 +247,10 @@ public:
 		d.viewSpaceToMetersFactor = 1.0f;
 		d.flags = 0;
 
-		return mFns.Dispatch(&mContext, &d.header) == FFX_API_RETURN_OK;
+		VkFSRLog("ffxDispatch begin (render %dx%d, reset %d)", renderWidth, renderHeight, reset ? 1 : 0);
+		const ffxReturnCode_t rc = mFns.Dispatch(&mContext, &d.header);
+		VkFSRLog("ffxDispatch returned %u", (unsigned)rc);
+		return rc == FFX_API_RETURN_OK;
 	}
 
 private:
