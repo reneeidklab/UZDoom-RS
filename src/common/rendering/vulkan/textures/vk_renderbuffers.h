@@ -47,6 +47,8 @@ public:
 	int GetHeight() const { return mHeight; }
 	int GetSceneWidth() const { return mSceneWidth; }
 	int GetSceneHeight() const { return mSceneHeight; }
+	// Set after the FSR upscale, when the scene occupies the full buffer.
+	void SetSceneSize(int width, int height) { mSceneWidth = width; mSceneHeight = height; }
 	VkSampleCountFlagBits GetSceneSamples() const { return mSamples; }
 
 	VkTextureImage SceneColor;
@@ -81,4 +83,5 @@ private:
 	int mSceneWidth = 0;
 	int mSceneHeight = 0;
 	VkSampleCountFlagBits mSamples = VK_SAMPLE_COUNT_1_BIT;
+	bool mFSRDepth = false; // scene depth is D32_SFLOAT_S8_UINT while AMD FSR is active
 };

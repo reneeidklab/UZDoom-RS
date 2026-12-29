@@ -951,6 +951,15 @@ OptionValue VanillaTrans
 	3, "$OPTVAL_VTAVANILLA"
 }
 
+OptionValue FSRPresets
+{
+	0, "Native (1.0x)"
+	1, "Ultra Quality (1.3x)"
+	2, "Quality (1.5x)"
+	3, "Balanced (1.7x)"
+	4, "Performance (2.0x)"
+}
+
 OptionMenu "VideoOptions" protected
 {
 	Title "$DSPLYMNU_TITLE"
@@ -960,6 +969,8 @@ OptionMenu "VideoOptions" protected
 	Submenu "$DSPLYMNU_IMAGEADJUST",           ImageAdjustMenu,       0, false, vid_shadersupport
 	StaticText " "
 	Submenu "$DSPLYMNU_VKOPT",                 VKOptions,             0, false, vid_preferbackend, 1, HideInv
+	Option "AMD FSR 3 upscaling",              vk_fsr,                 OnOff,      vid_preferbackend, 1
+	Option "AMD FSR 3 preset",                 vk_fsr_preset,          FSRPresets, vid_preferbackend, 1
 	Submenu "$GLMNU_TEXOPT",                   GLTextureGLOptions
 	Submenu "$GLMNU_DYNLIGHT",                 GLLightOptions
 	Submenu "$DSPLYMNU_CULLOPT",			   "CullingOptions"

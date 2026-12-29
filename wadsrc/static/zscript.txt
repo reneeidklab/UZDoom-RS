@@ -9,6 +9,7 @@ version "5.0.0"
 #include "zscript/engine/service.zs"
 #include "zscript/engine/ppshader.zs"
 #include "zscript/engine/screenjob.zs"
+#include "zscript/engine/horror.zs"
 
 #include "zscript/engine/ui/menu/colorpickermenu.zs"
 #include "zscript/engine/ui/menu/joystickmenu.zs"

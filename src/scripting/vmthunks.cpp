@@ -55,6 +55,10 @@
 #include "texturemanager.h"
 #include "v_draw.h"
 #include "d_net.h"
+#include "d_eventbase.h"
+
+extern void I_SetWindowTitle(const char* caption);
+bool HorrorInputReversed = false;
 
 extern int paused;
 extern bool pauseext;
@@ -62,6 +66,77 @@ extern bool pauseext;
 DVector2 AM_GetPosition();
 int Net_GetLatency(int *ld, int *ad);
 void PrintPickupMessage(bool localview, const FString &str);
+
+// Horror presentation and input helpers exposed to ZScript.
+DEFINE_ACTION_FUNCTION(DObject, SetWindowPosition)
+{
+	PARAM_PROLOGUE;
+	PARAM_INT(x);
+	PARAM_INT(y);
+	win_x = x;
+	win_y = y;
+	if (screen && !screen->IsFullscreen()) screen->SetWindowSize(win_w, win_h);
+	return 0;
+}
+
+DEFINE_ACTION_FUNCTION(DObject, ResizeWindow)
+{
+	PARAM_PROLOGUE;
+	PARAM_INT(width);
+	PARAM_INT(height);
+	if (width <= 0 || height <= 0 || !screen) return 0;
+	win_w = width;
+	win_h = height;
+	screen->SetWindowSize(width, height);
+	V_OutputResized(screen->GetClientWidth(), screen->GetClientHeight());
+	return 0;
+}
+
+DEFINE_ACTION_FUNCTION(DObject, SetWindowTitle)
+{
+	PARAM_PROLOGUE;
+	PARAM_STRING(title);
+	I_SetWindowTitle(title.GetChars());
+	return 0;
+}
+
+DEFINE_ACTION_FUNCTION(DObject, SetWindowFullscreen)
+{
+	PARAM_PROLOGUE;
+	PARAM_BOOL(enabled);
+	if (screen) screen->ToggleFullscreen(enabled);
+	return 0;
+}
+
+DEFINE_ACTION_FUNCTION(DObject, RestoreWindow)
+{
+	PARAM_PROLOGUE;
+	if (screen && screen->IsFullscreen()) screen->ToggleFullscreen(false);
+	return 0;
+}
+
+DEFINE_ACTION_FUNCTION(DObject, SetInputReversed)
+{
+	PARAM_PROLOGUE;
+	PARAM_BOOL(enabled);
+	// Input reversal is applied to movement events in the input pipeline.
+	// State is kept in the engine translation unit for deterministic reset.
+	HorrorInputReversed = enabled;
+	return 0;
+}
+
+DEFINE_ACTION_FUNCTION(DObject, FakeInput)
+{
+	PARAM_PROLOGUE;
+	PARAM_INT(forward);
+	PARAM_INT(side);
+	event_t ev{};
+	ev.type = EV_Mouse;
+	ev.x = float(side);
+	ev.y = float(forward);
+	D_PostEvent(&ev);
+	return 0;
+}
 
 
 void SetCameraToTexture(AActor *viewpoint, const FString &texturename, double fov);

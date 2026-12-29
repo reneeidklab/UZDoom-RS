@@ -123,6 +123,7 @@ VulkanRenderDevice::VulkanRenderDevice(void *hMonitor, bool fullscreen, std::sha
 VulkanRenderDevice::~VulkanRenderDevice()
 {
 	vkDeviceWaitIdle(device->device); // make sure the GPU is no longer using any objects before RAII tears them down
+	VkFSRShutdown(); // FSR context must go before the device
 
 	delete mVertexData;
 	delete mSkyData;
@@ -261,7 +262,22 @@ void VulkanRenderDevice::RenderTextureView(FCanvasTexture* tex, std::function<vo
 
 void VulkanRenderDevice::PostProcessScene(bool swscene, int fixedcm, float flash, const std::function<void()> &afterBloomDrawEndScene2D)
 {
-	if (!swscene) mPostprocess->BlitSceneToPostprocess(); // Copy the resulting scene to the current post process texture
+	if (!swscene)
+	{
+		// AMD FSR 3 (Vulkan): upscale the scene into PipelineImage; otherwise the normal blit.
+		bool upscaled = false;
+		try
+		{
+			upscaled = mPostprocess->UpscaleSceneFSR();
+		}
+		catch (...)
+		{
+			VkFSRDisable("upscale");
+			upscaled = false;
+		}
+		if (!upscaled)
+			mPostprocess->BlitSceneToPostprocess(); // Copy the resulting scene to the current post process texture
+	}
 	mPostprocess->PostProcessScene(fixedcm, flash, afterBloomDrawEndScene2D);
 }
 
@@ -450,6 +466,14 @@ TArray<uint8_t> VulkanRenderDevice::GetScreenshotBuffer(int &pitch, ESSType &col
 
 void VulkanRenderDevice::BeginFrame()
 {
+	try
+	{
+		VkFSRBeginFrame(this); // decides hw_fsr.active/scale and the jitter before the viewport rects are computed
+	}
+	catch (...)
+	{
+		VkFSRDisable("frame setup");
+	}
 	SetViewportRects(nullptr);
 	mViewpoints->Clear();
 	mCommands->BeginFrame();

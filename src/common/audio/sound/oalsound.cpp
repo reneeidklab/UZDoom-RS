@@ -288,6 +288,7 @@ class OpenALSoundStream : public SoundStream
 	std::atomic<bool> Playing;
 	//bool Looping;
 	ALfloat Volume;
+	bool UseMusicVolume;
 	uint64_t Offset = 0;
 	std::mutex Mutex;
 
@@ -346,8 +347,8 @@ class OpenALSoundStream : public SoundStream
 	}
 
 public:
-	OpenALSoundStream(OpenALSoundRenderer *renderer)
-	  : Renderer(renderer), Source(0), Playing(false), Volume(1.0f)
+	OpenALSoundStream(OpenALSoundRenderer *renderer, bool useMusicVolume)
+	  : Renderer(renderer), Source(0), Playing(false), Volume(1.0f), UseMusicVolume(useMusicVolume)
 	{
 		memset(Buffers, 0, sizeof(Buffers));
 		Renderer->AddStream(this);
@@ -430,7 +431,7 @@ public:
 
 	void UpdateParams()
 	{
-		alSourcef(Source, AL_GAIN, Renderer->MusicVolume*Volume);
+		alSourcef(Source, AL_GAIN, (UseMusicVolume ? Renderer->MusicVolume : 1.0f)*Volume);
 		if(Renderer->AL.SOFT_UHJ)
 			alSourcef(Source, AL_SUPER_STEREO_WIDTH_SOFT, *snd_superstereowidth);
 		getALError();
@@ -1313,11 +1314,11 @@ void OpenALSoundRenderer::UnloadSound(SoundHandle sfx)
 }
 
 
-SoundStream *OpenALSoundRenderer::CreateStream(SoundStreamCallback callback, int buffbytes, SampleType stype, ChannelConfig chans, int samplerate, void *userdata)
+SoundStream *OpenALSoundRenderer::CreateStream(SoundStreamCallback callback, int buffbytes, SampleType stype, ChannelConfig chans, int samplerate, void *userdata, bool useMusicVolume)
 {
 	if(StreamThread.get_id() == std::thread::id())
 		StreamThread = std::thread(std::mem_fn(&OpenALSoundRenderer::BackgroundProc), this);
-	OpenALSoundStream *stream = new OpenALSoundStream(this);
+	OpenALSoundStream *stream = new OpenALSoundStream(this, useMusicVolume);
 	if (!stream->Init(callback, buffbytes, stype, chans, samplerate, userdata))
 	{
 		delete stream;

@@ -1,0 +1,205 @@
+/*
+** vk_fsr.h
+**
+** AMD FSR 3 upscaler for the Vulkan backend (header-only).
+** Calls the signed FidelityFX loader DLL through the ffx_api function pointers.
+**
+** Include paths needed by the build (FidelityFX SDK, signed DLLs next to the executable):
+**   libraries/FidelityFX-SDK/Kits/FidelityFX/api/include
+**   libraries/FidelityFX-SDK/Kits/FidelityFX/upscalers/include
+**
+**---------------------------------------------------------------------------
+**
+** Copyright 2017-2025 GZDoom Maintainers and Contributors
+** Copyright 2025-2026 UZDoom Maintainers and Contributors
+**
+** SPDX-License-Identifier: GPL-3.0-or-later
+**
+**---------------------------------------------------------------------------
+**
+*/
+
+#pragma once
+
+#define NOMINMAX
+#include <windows.h>
+#include <zvulkan/vulkandevice.h>
+#include <zvulkan/vulkanobjects.h>
+
+#include "../../../../../libraries/FidelityFX-SDK/Kits/FidelityFX/api/include/ffx_api.h"
+#include "../../../../../libraries/FidelityFX-SDK/Kits/FidelityFX/api/include/vk/ffx_api_vk.h"
+#include "../../../../../libraries/FidelityFX-SDK/Kits/FidelityFX/upscalers/include/ffx_upscale.h"
+
+#include "hwrenderer/postprocessing/hw_fsr.h"
+
+// Images used by one upscale dispatch. Each needs its VkImageCreateInfo for the FSR resource description.
+struct VkFSRImage
+{
+	VkImage image = VK_NULL_HANDLE;
+	VkImageCreateInfo info = {};
+};
+
+// Function table filled from the loader DLL (same members as ffx_api_loader.h, without its platform checks).
+struct FsrFunctions
+{
+	PfnFfxCreateContext CreateContext = nullptr;
+	PfnFfxDestroyContext DestroyContext = nullptr;
+	PfnFfxQuery Query = nullptr;
+	PfnFfxDispatch Dispatch = nullptr;
+};
+
+class VkFSR
+{
+public:
+	// No teardown here: the context must be destroyed by VkFSRShutdown() while the VkDevice is alive.
+	~VkFSR() = default;
+
+	// Loads the loader DLL (amd_fidelityfx_loader_vk.dll) from the given path. The upscaler DLL
+	// (amd_fidelityfx_upscaler_vk.dll) must sit next to it.
+	bool Load(const char* loaderPath)
+	{
+		if (mModule)
+			return true;
+
+		mModule = LoadLibraryA(loaderPath);
+		if (!mModule)
+			return false;
+
+		mFns.CreateContext = (PfnFfxCreateContext)GetProcAddress(mModule, "ffxCreateContext");
+		mFns.DestroyContext = (PfnFfxDestroyContext)GetProcAddress(mModule, "ffxDestroyContext");
+		mFns.Query = (PfnFfxQuery)GetProcAddress(mModule, "ffxQuery");
+		mFns.Dispatch = (PfnFfxDispatch)GetProcAddress(mModule, "ffxDispatch");
+		if (!mFns.CreateContext || !mFns.DestroyContext || !mFns.Query || !mFns.Dispatch)
+		{
+			FreeLibrary(mModule);
+			mModule = nullptr;
+			return false;
+		}
+		return true;
+	}
+
+	bool Loaded() const { return mModule != nullptr; }
+	bool Ready() const { return mContext != nullptr; }
+	int DisplayWidth() const { return mDisplayWidth; }
+	int DisplayHeight() const { return mDisplayHeight; }
+
+	// Creates the upscaler context for the given output size. Recreated when the size changes.
+	bool Create(VulkanDevice* device, int displayWidth, int displayHeight)
+	{
+		if (!mModule || !device || displayWidth <= 0 || displayHeight <= 0)
+			return false;
+		if (mContext && mDisplayWidth == displayWidth && mDisplayHeight == displayHeight)
+			return true;
+
+		Destroy();
+
+		ffxCreateBackendVKDesc backend = {};
+		backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_VK;
+		backend.deviceContext.vkDevice = device->device;
+		backend.deviceContext.vkPhysicalDevice = device->PhysicalDevice.Device;
+		backend.deviceContext.vkDeviceProcAddr = vkGetDeviceProcAddr;
+
+		ffxCreateContextDescUpscale upscale = {};
+		upscale.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+		upscale.header.pNext = &backend.header;
+		// Linear HDR input; depth is standard (not inverted, finite far plane);
+		// motion vectors include the jitter and FSR removes it.
+		upscale.flags = FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | FFX_UPSCALE_ENABLE_MOTION_VECTORS_JITTER_CANCELLATION;
+		upscale.maxRenderSize = { (uint32_t)displayWidth, (uint32_t)displayHeight };
+		upscale.maxUpscaleSize = { (uint32_t)displayWidth, (uint32_t)displayHeight };
+		upscale.fpMessage = nullptr;
+
+		ffxReturnCode_t rc = mFns.CreateContext(&mContext, &upscale.header, nullptr);
+		if (rc != FFX_API_RETURN_OK || !mContext)
+		{
+			mContext = nullptr;
+			return false;
+		}
+
+		mDisplayWidth = displayWidth;
+		mDisplayHeight = displayHeight;
+		return true;
+	}
+
+	void Destroy()
+	{
+		if (mContext && mFns.DestroyContext)
+			mFns.DestroyContext(&mContext, nullptr);
+		mContext = nullptr;
+		mDisplayWidth = mDisplayHeight = 0;
+	}
+
+	// Fills hw_fsr with this frame's subpixel jitter (in render pixels). Call once per frame, before projection.
+	bool UpdateJitter(int renderWidth, int displayWidth, int frameIndex)
+	{
+		if (!mContext || renderWidth <= 0 || displayWidth <= 0)
+			return false;
+
+		int32_t phaseCount = 0;
+		ffxQueryDescUpscaleGetJitterPhaseCount phaseDesc = {};
+		phaseDesc.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTERPHASECOUNT;
+		phaseDesc.renderWidth = renderWidth;
+		phaseDesc.displayWidth = displayWidth;
+		phaseDesc.pOutPhaseCount = &phaseCount;
+		if (mFns.Query(&mContext, &phaseDesc.header) != FFX_API_RETURN_OK || phaseCount <= 0)
+			return false;
+
+		float jx = 0.f, jy = 0.f;
+		ffxQueryDescUpscaleGetJitterOffset offsetDesc = {};
+		offsetDesc.header.type = FFX_API_QUERY_DESC_TYPE_UPSCALE_GETJITTEROFFSET;
+		offsetDesc.index = frameIndex % phaseCount;
+		offsetDesc.phaseCount = phaseCount;
+		offsetDesc.pOutX = &jx;
+		offsetDesc.pOutY = &jy;
+		if (mFns.Query(&mContext, &offsetDesc.header) != FFX_API_RETURN_OK)
+			return false;
+
+		hw_fsr.jitterX = jx;
+		hw_fsr.jitterY = jy;
+		return true;
+	}
+
+	// Records the upscale into `cmd`. Inputs must already be in their shader-read layouts and the
+	// output in GENERAL layout (the caller transitions them). Returns false if the dispatch failed.
+	bool Dispatch(VkCommandBuffer cmd, const VkFSRImage& color, const VkFSRImage& depth, const VkFSRImage& motion, const VkFSRImage& output,
+		int renderWidth, int renderHeight, float frameTimeMs, bool reset, float zNear, float zFar, float fovVerticalRadians)
+	{
+		if (!mContext || !cmd || renderWidth <= 0 || renderHeight <= 0)
+			return false;
+
+		ffxDispatchDescUpscale d = {};
+		d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+		d.commandList = (void*)cmd;
+		d.color = ffxApiGetResourceVK((void*)color.image, ffxApiGetImageResourceDescriptionVK(color.image, color.info, 0), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+		d.depth = ffxApiGetResourceVK((void*)depth.image, ffxApiGetImageResourceDescriptionVK(depth.image, depth.info, 0), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+		d.motionVectors = ffxApiGetResourceVK((void*)motion.image, ffxApiGetImageResourceDescriptionVK(motion.image, motion.info, 0), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+		d.output = ffxApiGetResourceVK((void*)output.image, ffxApiGetImageResourceDescriptionVK(output.image, output.info, 0), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+		d.jitterOffset = { hw_fsr.jitterX, hw_fsr.jitterY };
+		// Motion vectors are stored in normalized UV: pixelSpaceMV = mv * renderSize.
+		d.motionVectorScale = { (float)renderWidth, (float)renderHeight };
+		d.renderSize = { (uint32_t)renderWidth, (uint32_t)renderHeight };
+		d.upscaleSize = { (uint32_t)mDisplayWidth, (uint32_t)mDisplayHeight };
+		d.enableSharpening = false;
+		d.sharpness = 0.f;
+		d.frameTimeDelta = frameTimeMs;
+		d.preExposure = 1.0f;
+		d.reset = reset;
+		d.cameraNear = zNear;
+		d.cameraFar = zFar;
+		d.cameraFovAngleVertical = fovVerticalRadians;
+		d.viewSpaceToMetersFactor = 1.0f;
+		d.flags = 0;
+
+		return mFns.Dispatch(&mContext, &d.header) == FFX_API_RETURN_OK;
+	}
+
+private:
+	HMODULE mModule = nullptr;
+	FsrFunctions mFns = {};
+	ffxContext mContext = nullptr;
+	int mDisplayWidth = 0;
+	int mDisplayHeight = 0;
+};
+
+// One upscaler for the Vulkan renderer. Destroy() must run before the VkDevice is released.
+inline VkFSR vkFSR;

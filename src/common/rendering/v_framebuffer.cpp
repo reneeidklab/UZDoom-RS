@@ -40,6 +40,7 @@
 #include "flatvertices.h"
 #include "version.h"
 #include "hw_material.h"
+#include "hwrenderer/postprocessing/hw_fsr.h"
 
 #include <chrono>
 #include <thread>
@@ -216,6 +217,20 @@ void DFrameBuffer::SetViewportRects(IntRect *bounds)
 		mSceneViewport.top = (int)round(mSceneViewport.top * scaleY);
 		mSceneViewport.width = (int)round(mSceneViewport.width * scaleX);
 		mSceneViewport.height = (int)round(mSceneViewport.height * scaleY);
+	}
+
+	// AMD FSR: render the 3D scene at the internal resolution and let FSR upscale it.
+	// Only when the scene covers the whole view, so the upscaled image lines up with the screen
+	// and the HUD layout is unchanged. Otherwise FSR is skipped for this frame.
+	hw_fsr.renderWidth = 0;
+	hw_fsr.renderHeight = 0;
+	if (hw_fsr.active && hw_fsr.scale > 0.f && mSceneViewport.left == 0 && mSceneViewport.top == 0 &&
+		mSceneViewport.width == mScreenViewport.width && mSceneViewport.height == mScreenViewport.height)
+	{
+		mSceneViewport.width = max(1, (int)round(mSceneViewport.width / hw_fsr.scale));
+		mSceneViewport.height = max(1, (int)round(mSceneViewport.height / hw_fsr.scale));
+		hw_fsr.renderWidth = mSceneViewport.width;
+		hw_fsr.renderHeight = mSceneViewport.height;
 	}
 
 	mGameScreenWidth = GetWidth();

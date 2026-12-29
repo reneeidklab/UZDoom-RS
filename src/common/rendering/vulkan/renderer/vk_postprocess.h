@@ -38,6 +38,14 @@ class VkPPTexture;
 class PipelineBarrier;
 class VulkanRenderDevice;
 
+// AMD FSR 3 frame setup (called from BeginFrame) and shutdown (called before the device is destroyed).
+void VkFSRBeginFrame(VulkanRenderDevice* fb);
+void VkFSRShutdown();
+// Turns FSR off for the rest of the session after an error, so the renderer keeps running without it.
+void VkFSRDisable(const char* reason);
+
+class VkTextureImage;
+
 class VkPostprocess
 {
 public:
@@ -46,6 +54,9 @@ public:
 
 	void SetActiveRenderTarget();
 	void PostProcessScene(int fixedcm, float flash, const std::function<void()> &afterBloomDrawEndScene2D);
+
+	// AMD FSR 3: motion vectors, upscale of the scene into PipelineImage. False = caller uses the normal blit.
+	bool UpscaleSceneFSR();
 
 	void AmbientOccludeScene(float m5);
 	void BlurScene(float gameinfobluramount);
@@ -72,6 +83,13 @@ private:
 	int mCurrentPipelineImage = 0;
 
 	std::unique_ptr<VulkanBuffer> AutomaticUniformsBuffer;
+
+	// AMD FSR 3 state
+	std::unique_ptr<VkTextureImage> FSROutput;
+	float mPrevViewProj[16] = {};
+	bool mHavePrevViewProj = false;
+	int mFSRRenderWidth = 0;
+	int mFSRRenderHeight = 0;
 
 	friend class VkPPRenderState;
 };

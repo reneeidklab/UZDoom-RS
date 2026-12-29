@@ -73,6 +73,8 @@
 #include "p_spec.h"
 #include "p_tick.h"
 #include "r_sky.h"
+
+extern bool HorrorInputReversed;
 #include "r_utility.h"
 #include "s_music.h"
 #include "sbar.h"
@@ -1147,6 +1149,11 @@ bool G_Responder (event_t *ev)
 
 	// [RH] mouse buttons are sent as key up/down events
 	case EV_Mouse:
+		if (HorrorInputReversed)
+		{
+			ev->x = -ev->x;
+			ev->y = -ev->y;
+		}
 		if(invertmousex)
 		{
 		   mousex = -ev->x;

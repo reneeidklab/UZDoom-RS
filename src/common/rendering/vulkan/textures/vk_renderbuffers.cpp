@@ -30,6 +30,7 @@
 #include "vulkan/system/vk_renderdevice.h"
 #include "vulkan/system/vk_commandbuffer.h"
 #include "hw_cvars.h"
+#include "hwrenderer/postprocessing/hw_fsr.h"
 
 VkRenderBuffers::VkRenderBuffers(VulkanRenderDevice* fb) : fb(fb)
 {
@@ -64,18 +65,23 @@ VkSampleCountFlagBits VkRenderBuffers::GetBestSampleCount()
 void VkRenderBuffers::BeginFrame(int width, int height, int sceneWidth, int sceneHeight)
 {
 	VkSampleCountFlagBits samples = GetBestSampleCount();
+	bool fsrDepth = hw_fsr.active;
+	bool depthChanged = fsrDepth != mFSRDepth;
 
-	if (width != mWidth || height != mHeight || mSamples != samples)
+	if (width != mWidth || height != mHeight || mSamples != samples || depthChanged)
 	{
 		fb->GetCommands()->WaitForCommands(false);
 		fb->GetRenderPassManager()->RenderBuffersReset();
 	}
 
+	mFSRDepth = fsrDepth; // must be set before CreateScene, which picks the depth format
 	if (width != mWidth || height != mHeight)
 		CreatePipeline(width, height);
 
-	if (width != mWidth || height != mHeight || mSamples != samples)
+	if (width != mWidth || height != mHeight || mSamples != samples || depthChanged)
 		CreateScene(width, height, samples);
+
+	mFSRDepth = fsrDepth;
 
 	mWidth = width;
 	mHeight = height;
@@ -186,6 +192,7 @@ void VkRenderBuffers::CreateSceneDepthStencil(int width, int height, VkSampleCou
 {
 	ImageBuilder builder;
 	builder.Size(width, height);
+	SceneDepthStencilFormat = mFSRDepth ? VK_FORMAT_D32_SFLOAT_S8_UINT : VK_FORMAT_D24_UNORM_S8_UINT;
 	builder.Samples(samples);
 	builder.Format(SceneDepthStencilFormat);
 	builder.Usage(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);

@@ -67,7 +67,7 @@ public:
 	virtual float GetOutputRate() override;
 
 	// Streaming sounds.
-	SoundStream *CreateStream(SoundStreamCallback callback, int buffbytes, SampleType stype, ChannelConfig chans, int samplerate, void *userdata) override;
+	SoundStream *CreateStream(SoundStreamCallback callback, int buffbytes, SampleType stype, ChannelConfig chans, int samplerate, void *userdata, bool useMusicVolume = true) override;
 
 	// Starts a sound.
 	FISoundChannel *StartSound(SoundHandle sfx, float vol, float pitch, int chanflags, FISoundChannel *reuse_chan, float startTime) override;

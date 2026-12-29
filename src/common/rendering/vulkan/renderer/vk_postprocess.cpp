@@ -41,6 +41,11 @@
 #include "hw_vrmodes.h"
 #include "flatvertices.h"
 #include "r_videoscale.h"
+#include "printf.h"
+#include "hwrenderer/postprocessing/hw_fsr.h"
+#include "hwrenderer/postprocessing/hw_postprocess_motionvectors.h"
+#include "vulkan/renderer/vk_fsr.h"
+#include <string>
 
 #include "i_time.h"
 #include "g_levellocals.h"
@@ -353,6 +358,202 @@ void VkPostprocess::UpdateShadowMap()
 
 		screen->mShadowMap.FinishUpdate();
 	}
+}
+
+// ---------------------------------------------------------------------------
+// AMD FSR 3
+// ---------------------------------------------------------------------------
+
+CVAR(Bool, vk_fsr, false, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+CUSTOM_CVAR(Int, vk_fsr_preset, 2, CVAR_ARCHIVE | CVAR_GLOBALCONFIG)
+{
+	// 0 Native, 1 Ultra Quality, 2 Quality, 3 Balanced, 4 Performance
+	if (self < 0) self = 0;
+	else if (self > 4) self = 4;
+}
+
+static bool EnsureFSRRuntime()
+{
+	if (vkFSR.Loaded())
+		return true;
+
+	// The signed loader DLL and the upscaler DLL are copied next to the executable (tools/fsr/copy_fsr_dlls.ps1).
+	char exePath[MAX_PATH] = {};
+	GetModuleFileNameA(nullptr, exePath, MAX_PATH);
+	std::string dir(exePath);
+	size_t slash = dir.find_last_of("\\/");
+	dir = (slash == std::string::npos) ? std::string() : dir.substr(0, slash + 1);
+	return vkFSR.Load((dir + "amd_fidelityfx_loader_vk.dll").c_str());
+}
+
+static VkFSRImage MakeFSRImage(VkImage image, VkFormat format, int width, int height, VkImageUsageFlags usage)
+{
+	VkFSRImage result;
+	result.image = image;
+	result.info.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+	result.info.imageType = VK_IMAGE_TYPE_2D;
+	result.info.format = format;
+	result.info.extent = { (uint32_t)width, (uint32_t)height, 1 };
+	result.info.mipLevels = 1;
+	result.info.arrayLayers = 1;
+	result.info.samples = VK_SAMPLE_COUNT_1_BIT;
+	result.info.tiling = VK_IMAGE_TILING_OPTIMAL;
+	result.info.usage = usage;
+	return result;
+}
+
+// Called at the start of each frame, before the viewport rects are computed.
+void VkFSRBeginFrame(VulkanRenderDevice* fb)
+{
+	static int frameIndex = 0;
+	static bool warned = false;
+
+	hw_fsr.active = false;
+	hw_fsr.renderWidth = 0;
+	hw_fsr.renderHeight = 0;
+	hw_fsr.jitterX = 0.f;
+	hw_fsr.jitterY = 0.f;
+	hw_fsr.matricesValid = false;
+
+	if (!vk_fsr)
+		return;
+
+	const int displayW = fb->GetWidth();
+	const int displayH = fb->GetHeight();
+	if (displayW <= 0 || displayH <= 0)
+		return;
+
+	if (!EnsureFSRRuntime() || !vkFSR.Create(fb->device.get(), displayW, displayH))
+	{
+		if (!warned)
+		{
+			Printf("AMD FSR unavailable: amd_fidelityfx_loader_vk.dll or the FidelityFX context could not be created.\n");
+			warned = true;
+		}
+		return;
+	}
+
+	const float scale = hw_FSRPresetScale(vk_fsr_preset);
+	const int renderW = max(1, (int)round(displayW / scale));
+
+	hw_fsr.scale = scale;
+	hw_fsr.active = true;
+	vkFSR.UpdateJitter(renderW, displayW, frameIndex);
+	frameIndex++;
+}
+
+void VkFSRShutdown()
+{
+	hw_fsr.active = false;
+	vkFSR.Destroy();
+}
+
+void VkFSRDisable(const char* reason)
+{
+	hw_fsr.active = false;
+	hw_fsr.renderWidth = 0;
+	hw_fsr.renderHeight = 0;
+	vk_fsr = false;
+	Printf("AMD FSR was turned off after an error (%s). The renderer keeps running without it.\n", reason);
+}
+
+// Motion vectors -> FSR dispatch -> copy into PipelineImage. Runs after the 3D scene, before post-processing.
+bool VkPostprocess::UpscaleSceneFSR()
+{
+	if (!hw_fsr.active || hw_fsr.renderWidth <= 0 || hw_fsr.renderHeight <= 0 || !hw_fsr.matricesValid || !vkFSR.Ready())
+		return false;
+
+	auto buffers = fb->GetBuffers();
+	// FSR reads single-sample color and depth; MSAA scenes use the normal path.
+	if (buffers->GetSceneSamples() != VK_SAMPLE_COUNT_1_BIT)
+		return false;
+
+	const int renderW = hw_fsr.renderWidth;
+	const int renderH = hw_fsr.renderHeight;
+	const int displayW = vkFSR.DisplayWidth();
+	const int displayH = vkFSR.DisplayHeight();
+
+	fb->GetRenderState()->EndRenderPass();
+	auto cmd = fb->GetCommands()->GetDrawCommands();
+
+	// 1. Scene inputs to read-only layouts first: the motion vector pass samples the depth buffer.
+	VkImageTransition()
+		.AddImage(&buffers->SceneColor, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false)
+		.AddImage(&buffers->SceneDepthStencil, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL, false)
+		.Execute(cmd);
+
+	// 2. Motion vectors from the scene depth (scene sub-rect at the internal resolution).
+	VkPPRenderState renderstate(fb);
+	const float* prev = mHavePrevViewProj ? mPrevViewProj : hw_fsr.viewProj;
+	hw_motionvectors.Render(&renderstate, renderW, renderH, hw_fsr.invViewProj, prev);
+	VkTextureImage* motion = fb->GetTextureManager()->GetTexture(PPTextureType::PPTexture, &hw_motionvectors.Texture);
+	if (!motion)
+		return false;
+
+	// 2. Output image at display resolution (storage-capable). Recreated on size change.
+	if (!FSROutput || !FSROutput->Image || FSROutput->Image->width != displayW || FSROutput->Image->height != displayH)
+	{
+		fb->GetCommands()->WaitForCommands(false);
+		FSROutput.reset(new VkTextureImage());
+		FSROutput->Image = ImageBuilder()
+			.Size(displayW, displayH)
+			.Format(VK_FORMAT_R16G16B16A16_SFLOAT)
+			.Usage(VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
+			.DebugName("FSROutput")
+			.Create(fb->device.get());
+	}
+
+	// 4. Layouts for the upscaler (scene inputs were already transitioned before the motion vector pass).
+	VkImageTransition()
+		.AddImage(motion, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false)
+		.AddImage(FSROutput.get(), VK_IMAGE_LAYOUT_GENERAL, true)
+		.Execute(cmd);
+
+	// 4. Dispatch.
+	const VkFSRImage color = MakeFSRImage(buffers->SceneColor.Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
+		buffers->SceneColor.Image->width, buffers->SceneColor.Image->height, VK_IMAGE_USAGE_SAMPLED_BIT);
+	const VkFSRImage depth = MakeFSRImage(buffers->SceneDepthStencil.Image->image, buffers->SceneDepthStencilFormat,
+		buffers->SceneDepthStencil.Image->width, buffers->SceneDepthStencil.Image->height, VK_IMAGE_USAGE_SAMPLED_BIT);
+	const VkFSRImage motionImage = MakeFSRImage(motion->Image->image, VK_FORMAT_R16G16_SFLOAT,
+		motion->Image->width, motion->Image->height, VK_IMAGE_USAGE_SAMPLED_BIT);
+	const VkFSRImage output = MakeFSRImage(FSROutput->Image->image, VK_FORMAT_R16G16B16A16_SFLOAT,
+		displayW, displayH, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+
+	const bool reset = !mHavePrevViewProj || mFSRRenderWidth != renderW || mFSRRenderHeight != renderH;
+	const float frameMs = static_cast<float>(GetDeltaTime()) * 1000.0f;
+	const bool ok = vkFSR.Dispatch(cmd->buffer, color, depth, motionImage, output, renderW, renderH, frameMs, reset,
+		screen->GetZNear(), screen->GetZFar(), hw_fsr.fovY);
+	if (!ok)
+		return false;
+
+	// 5. Copy the upscaled image into PipelineImage, which the post-processing chain reads.
+	mCurrentPipelineImage = 0;
+	VkImageTransition()
+		.AddImage(FSROutput.get(), VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false)
+		.AddImage(&buffers->PipelineImage[mCurrentPipelineImage], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, true)
+		.Execute(cmd);
+
+	VkImageCopy region = {};
+	region.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.srcSubresource.layerCount = 1;
+	region.dstSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+	region.dstSubresource.layerCount = 1;
+	region.extent.width = displayW;
+	region.extent.height = displayH;
+	region.extent.depth = 1;
+	cmd->copyImage(FSROutput->Image->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+		buffers->PipelineImage[mCurrentPipelineImage].Image->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+
+	// 6. The scene is full size now: post-processing must see the full scene rect.
+	buffers->SetSceneSize(displayW, displayH);
+	fb->mSceneViewport = fb->mScreenViewport;
+
+	// 7. Remember this frame's camera for the next frame's motion vectors.
+	memcpy(mPrevViewProj, hw_fsr.viewProj, sizeof(mPrevViewProj));
+	mHavePrevViewProj = true;
+	mFSRRenderWidth = renderW;
+	mFSRRenderHeight = renderH;
+	return true;
 }
 
 void VkPostprocess::NextEye(int eyeCount)

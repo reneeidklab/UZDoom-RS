@@ -14,7 +14,6 @@ typedef struct UzrsTickStatistics
     uint64_t max_ns;
     uint64_t samples;
 } UzrsTickStatistics;
-
 void uzrs_engine_begin_tick(const void* handle);
 void uzrs_engine_end_tick(const void* handle);
 

@@ -167,6 +167,7 @@ namespace UZDoomVoip
         void*        g_capture = nullptr;   // dispositivo de captura (opaco)
         SoundStream* g_stream  = nullptr;   // stream de saída da voz (dono: este módulo)
         bool         g_streamAttempted = false;
+        bool         g_engineInitAttempted = false;
         uint8_t      g_packet[UZRS_VOIP_MAX_PACKET_SIZE];
         int16_t      g_samples[UZRS_VOIP_MAX_FRAME_SAMPLES];
 
@@ -222,13 +223,13 @@ namespace UZDoomVoip
             if (g_stream || g_streamAttempted)
                 return;
 
-            g_streamAttempted = true;
-
             if (!GSnd || GSnd->IsNull())
                 return;
 
+            g_streamAttempted = true;
+
             g_stream = GSnd->CreateStream(VoiceStreamCallback, kStreamBufferBytes,
-                SampleType_Int16, ChannelConfig_Stereo, static_cast<int>(kSampleRate), nullptr);
+                SampleType_Int16, ChannelConfig_Stereo, static_cast<int>(kSampleRate), nullptr, false);
 
             if (!g_stream)
             {
@@ -320,6 +321,11 @@ namespace UZDoomVoip
             uzrs_voip_destroy(g_engine);
             g_engine = nullptr;
         }
+
+        // I_CloseSound também é usado ao reiniciar o áudio. Permite recriar
+        // engine e stream quando o novo renderer estiver disponível.
+        g_streamAttempted = false;
+        g_engineInitAttempted = false;
     }
 
     void SetListener(float x, float y, float z, float yawRadians)
@@ -335,10 +341,9 @@ namespace UZDoomVoip
     // Inicialização preguiçosa: cria o engine Rust uma única vez.
     void Tick()
     {
-        static bool initAttempted = false;
-        if (!g_engine && !initAttempted)
+        if (!g_engine && !g_engineInitAttempted)
         {
-            initAttempted = true;
+            g_engineInitAttempted = true;
             Initialize();
         }
 
