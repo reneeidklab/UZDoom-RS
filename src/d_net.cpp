@@ -1406,7 +1406,7 @@ void NetUpdate(int tics)
 
 	// VoIP: atualiza o ouvinte (jogador local) e processa captura/envio de voz.
 	// Fica fora da montagem dos tics, como os pacotes de latência.
-	if (netgame && !demoplayback)
+	if ((netgame || UZDoomVoip::IsTestModeEnabled()) && !demoplayback)
 	{
 		if (const AActor* mo = players[consoleplayer].mo)
 		{

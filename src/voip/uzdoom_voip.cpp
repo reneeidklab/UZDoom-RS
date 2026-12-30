@@ -16,6 +16,7 @@
 #include "uzdoom_voip_core.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 #include "c_buttons.h"
@@ -25,6 +26,10 @@
 #include "playsim/d_player.h"
 #include "i_sound.h"
 #include "vm.h"
+#include "m_argv.h"
+
+// Flag de linha de comando -voiptest (definida em d_main.cpp).
+EXTERN_FARG(voiptest);
 
 // Funções nativas chamadas pelo ZScript (classe UZVoip, ver zscript/ui/statusbar/voip.zs).
 static int UZVoipIsTalking()
@@ -48,10 +53,26 @@ static int UZVoipGetPlayerKeyHeld(int player)
     return player >= 0 && player < MAXPLAYERS && UZDoomVoip::IsSpeakerTalking(static_cast<uint8_t>(player));
 }
 
-static int UZVoipCanMonsterHear(int player, double threshold)
+EXTERN_CVAR(Float, voip_range)
+
+// Actor::CanMonsterHearVoip(player, threshold): o monstro "ouve" o jogador se ele estiver
+// falando, com volume acima do limiar e dentro do alcance de voz (voip_range).
+static bool UZVoipCanMonsterHear(AActor* self, int player, double threshold)
 {
-    return player >= 0 && player < MAXPLAYERS && UZDoomVoip::IsSpeakerTalking(static_cast<uint8_t>(player))
-        && UZDoomVoip::GetSpeakerVoiceLevel(static_cast<uint8_t>(player)) >= threshold;
+    if (!self || player < 0 || player >= MAXPLAYERS)
+        return false;
+
+    AActor* speaker = players[player].mo;
+    if (!speaker)
+        return false;
+
+    const double dx = self->Pos().X - speaker->Pos().X;
+    const double dy = self->Pos().Y - speaker->Pos().Y;
+    if (std::sqrt(dx * dx + dy * dy) > static_cast<double>(voip_range))
+        return false;
+
+    const uint8_t id = static_cast<uint8_t>(player);
+    return UZDoomVoip::IsSpeakerTalking(id) && UZDoomVoip::GetSpeakerVoiceLevel(id) >= threshold;
 }
 
 static void UZVoipSetGain(int player, int percent)
@@ -80,12 +101,12 @@ DEFINE_ACTION_FUNCTION_NATIVE(_Voip, GetPlayerVoipKeyHeld, UZVoipGetPlayerKeyHel
     ACTION_RETURN_BOOL(UZVoipGetPlayerKeyHeld(player));
 }
 
-DEFINE_ACTION_FUNCTION_NATIVE(_Actor, CanMonsterHearVoip, UZVoipCanMonsterHear)
+DEFINE_ACTION_FUNCTION(AActor, CanMonsterHearVoip)
 {
-    PARAM_PROLOGUE;
+    PARAM_SELF_PROLOGUE(AActor);
     PARAM_INT(player);
     PARAM_FLOAT(threshold);
-    ACTION_RETURN_BOOL(UZVoipCanMonsterHear(player, threshold));
+    ACTION_RETURN_BOOL(UZVoipCanMonsterHear(self, player, threshold));
 }
 
 DEFINE_ACTION_FUNCTION_NATIVE(_StatusBarCore, VoipGetGain, UZVoipGetGain)
@@ -171,6 +192,8 @@ namespace UZDoomVoip
         uint8_t      g_packet[UZRS_VOIP_MAX_PACKET_SIZE];
         int16_t      g_samples[UZRS_VOIP_MAX_FRAME_SAMPLES];
 
+        float g_listener[3] = {0.0f, 0.0f, 0.0f};  // posição do ouvinte, usada no teste local
+
         void OpenCapture()
         {
             if (g_capture)
@@ -243,6 +266,15 @@ namespace UZDoomVoip
         // Transporte: entrega o pacote ao laço de rede (NCMD_VOICE em d_net.cpp).
         void SendVoicePacket(const uint8_t* data, uint32_t len)
         {
+            if (!netgame)
+            {
+                // Sem rede (-voiptest): a voz volta para o próprio jogador, para testar
+                // captura, codec, jitter e mixagem localmente.
+                UZDoomVoip::OnRemotePacket(static_cast<uint8_t>(consoleplayer), data, len,
+                    g_listener[0], g_listener[1], g_listener[2]);
+                return;
+            }
+
             Net_SendVoice(data, len);
         }
 
@@ -330,6 +362,10 @@ namespace UZDoomVoip
 
     void SetListener(float x, float y, float z, float yawRadians)
     {
+        g_listener[0] = x;
+        g_listener[1] = y;
+        g_listener[2] = z;
+
         if (!g_engine)
             return;
 
@@ -445,6 +481,11 @@ namespace UZDoomVoip
     bool IsTalking()
     {
         return voip_enabled && g_capture != nullptr && IsPushToTalkDown();
+    }
+
+    bool IsTestModeEnabled()
+    {
+        return Args != nullptr && Args->CheckParm(FArg_voiptest) != 0;
     }
 
     bool IsPushToTalkDown()

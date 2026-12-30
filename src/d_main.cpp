@@ -349,6 +349,9 @@ FARG(complevel, "Play", "Sets the engine compatibility level.", "boom",
 	"mbf: 11, mbf\n"
 	"mbf21: 21, mbf21");
 
+FARG(voiptest, "Play", "Enables VoIP push-to-talk in singleplayer (local loopback test).", "",
+	"Routes the captured microphone back to the local player, so the VoIP pipeline (capture, codec, jitter, mixing) can be tested without a network game.");
+
 EXTERN_FARG(join);
 EXTERN_FARG(host);
 

@@ -34,6 +34,8 @@ const MAX_CONCEALED_FRAMES: u16 = 8;
 const MAX_OUTBOX_PACKETS: usize = 64;
 /// Ganho máximo por emissor (300%).
 const MAX_SPEAKER_GAIN: f32 = 3.0;
+/// Tempo sem pacotes até um emissor deixar de ser marcado como "falando".
+const SPEAKER_HOLD_MS: usize = 300;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -111,6 +113,8 @@ struct Speaker {
     gain: f32,
     voice_level: f32,
     talking: bool,
+    silent_samples: usize,
+    played_block: bool,
 }
 
 impl Default for Speaker {
@@ -122,6 +126,8 @@ impl Default for Speaker {
             gain: 1.0,
             voice_level: 0.0,
             talking: false,
+            silent_samples: 0,
+            played_block: false,
         }
     }
 }
@@ -131,6 +137,7 @@ struct State {
     full_volume_distance: f32,
     max_distance: f32,
     max_jitter_samples: usize,
+    hold_samples: usize,
     outbox: VecDeque<Vec<u8>>,
     outbound_seq: u16,
     speakers: HashMap<u8, Speaker>,
@@ -208,6 +215,7 @@ impl VoipEngine {
                 full_volume_distance: config.full_volume_distance,
                 max_distance: config.max_distance,
                 max_jitter_samples,
+                hold_samples: (config.sample_rate as usize * SPEAKER_HOLD_MS) / 1000,
                 outbox: VecDeque::new(),
                 outbound_seq: 0,
                 speakers: HashMap::new(),
@@ -273,6 +281,7 @@ impl VoipEngine {
         let speaker = st.speakers.entry(speaker_id).or_default();
         speaker.position = position;
         speaker.talking = true;
+        speaker.silent_samples = 0;
         speaker.voice_level = data[HEADER_LEN] as f32 / 255.0;
 
         if let Some(last) = speaker.last_seq {
@@ -357,6 +366,7 @@ impl VoipEngine {
             for &(id, gl, gr) in &gains {
                 if let Some(sp) = st.speakers.get_mut(&id) {
                     if let Some(sample) = sp.jitter.pop_front() {
+                        sp.played_block = true;
                         let s = sample as f32;
                         left += s * gl;
                         right += s * gr;
@@ -365,6 +375,22 @@ impl VoipEngine {
             }
             out[frame * 2] = left.clamp(-32768.0, 32767.0) as i16;
             out[frame * 2 + 1] = right.clamp(-32768.0, 32767.0) as i16;
+        }
+
+        // Quem não teve amostra neste bloco acumula silêncio. Após SPEAKER_HOLD_MS,
+        // o emissor deixa de estar "falando" e o volume de voz volta a zero.
+        let hold = st.hold_samples;
+        for sp in st.speakers.values_mut() {
+            if sp.played_block {
+                sp.silent_samples = 0;
+            } else {
+                sp.silent_samples = sp.silent_samples.saturating_add(frames);
+            }
+            if sp.silent_samples >= hold {
+                sp.talking = false;
+                sp.voice_level = 0.0;
+            }
+            sp.played_block = false;
         }
     }
 }
@@ -592,5 +618,27 @@ mod tests {
         let mut after = vec![0i16; 2 * 160];
         engine.mix_stereo(&mut after);
         assert!(after.iter().all(|&s| s == 0), "quadro duplicado foi reproduzido");
+    }
+
+    #[test]
+    fn talking_flag_clears_after_hold_time() {
+        let engine = test_engine();
+        let pcm = vec![4000i16; 160];
+        assert!(engine.submit_capture(&pcm));
+        let mut buf = [0u8; MAX_PACKET_SIZE];
+        let n = engine.pop_packet(&mut buf);
+        assert!(engine.receive(2, &buf[..n], [0.0, 0.0, 0.0]));
+        assert!(engine.speaker_talking(2));
+
+        // Bloco com a voz: continua falando.
+        let mut first = [0i16; 320];
+        engine.mix_stereo(&mut first);
+        assert!(engine.speaker_talking(2));
+
+        // 300 ms de silêncio a 8 kHz = 2400 quadros.
+        let mut silence = vec![0i16; 2 * 2400];
+        engine.mix_stereo(&mut silence);
+        assert!(!engine.speaker_talking(2));
+        assert_eq!(engine.speaker_voice_level(2), 0.0);
     }
 }

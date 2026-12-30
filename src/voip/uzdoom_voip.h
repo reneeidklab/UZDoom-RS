@@ -48,4 +48,8 @@ namespace UZDoomVoip
 
     // Verdadeiro enquanto o microfone local está capturando (PTT pressionado).
     bool IsTalking();
+
+    // Verdadeiro quando o jogo foi iniciado com -voiptest: habilita o VoIP no singleplayer
+    // (a voz volta para o próprio jogador, sem rede).
+    bool IsTestModeEnabled();
 }
