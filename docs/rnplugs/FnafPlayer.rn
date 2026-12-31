@@ -1,0 +1,66 @@
+// Inherit from an existing PlayerPawn or a game-specific subclass.
+class FnafPlayer : DoomPlayer
+{
+    Plugins
+    {
+        RNSourceMovement
+        {
+            MovementEnabled = true;
+            WalkScale = 1.0;
+            SprintScale = 1.6;
+            SprintButton = BT_USER1;
+            CrouchScale = 1.0;
+            EnableSprint = true;
+            EnableStamina = true;
+            StaminaMax = 100.0;
+            SprintDrain = 20.0;
+            StaminaRegen = 15.0;
+            RegenDelay = 0.7;
+            StaminaResume = 20.0;
+            EnableSlide = true;
+            SlideMinSpeed = 6.0;
+            SlideImpulse = 3.0;
+            SlideDuration = 0.65;
+            SlideDrag = 0.98;
+            EnableBhop = true;
+            AirAcceleration = 1.0;
+            AirWishSpeed = 4.0;
+            GroundSpeed = 8.0;
+            GroundAcceleration = 10.0;
+            GroundFriction = 4.0;
+            MoveInputScale = 6400.0;
+            JumpSpeed = 8.0;
+            SwimJumpSpeed = 4.0;
+            FlyJumpSpeed = 3.0;
+            VerticalSpeedScale = 1.0;
+            ShowStaminaBar = true;
+            StaminaRingRadius = 12.0;
+            StaminaRingThickness = 1.25;
+            StaminaRingStartAngle = -90.0;
+            CameraEnabled = true;
+            CameraResponse = 10.0;
+            CameraCrouchResponse = 14.0;
+            CameraFrequency = 1.8;
+            CameraWalkBob = 0.3;
+            CameraRunBob = 0.7;
+            CameraStrafeRoll = 2.0;
+            CameraSlideRoll = 3.0;
+            CameraSlideDrop = 2.0;
+            CameraVaultLift = 1.5;
+            CameraVaultPitch = 3.0;
+            CameraVaultDuration = 0.35;
+        }
+        RNContextParkour
+        {
+            MovementEnabled = true;
+            EnableVault = true;
+            Reach = 28.0;
+            ProbeHeight = 20.0;
+            ClearanceHeight = 52.0;
+            LandingDistance = 40.0;
+            VaultLift = 7.0;
+            VaultSpeed = 7.0;
+            Cooldown = 0.5;
+        }
+    }
+}

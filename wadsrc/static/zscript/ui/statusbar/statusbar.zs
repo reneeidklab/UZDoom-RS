@@ -259,11 +259,38 @@ class BaseStatusBar : StatusBarCore native
 			if (CPlayer && CPlayer.camera && CPlayer.camera.player)
 			{
 				DrawCrosshair(TicFrac);
+				if (CPlayer.mo && CPlayer.camera == CPlayer.mo && CPlayer.mo.health > 0 && CPlayer.mo.RNShowStamina)
+					DrawRNStamina(CPlayer.mo);
 			}
 		}
 		else if (automapactive)
 		{
 			DrawAutomapHUD(TicFrac);
+		}
+	}
+
+	protected void DrawRNStamina(PlayerPawn pawn)
+	{
+		double scale = screen.GetHeight() / 720.;
+		double radius = max(0., pawn.RNStaminaRingRadius * scale);
+		double thickness = max(0., pawn.RNStaminaRingThickness * scale);
+		if (radius <= 0. || thickness <= 0.) return;
+		double cx = screen.GetWidth() / 2., cy = screen.GetHeight() / 2.;
+		double fraction = pawn.RNStaminaMax > 0. ? clamp(pawn.RNStamina / pawn.RNStaminaMax, 0., 1.) : 0.;
+		int segments = 64;
+		color ringColor = fraction <= 0.25 ? pawn.RNStaminaBarLow : pawn.RNStaminaBarFill;
+		for (int i = 0; i < segments; i++)
+		{
+			double from = double(i) / segments;
+			double to = double(i + 1) / segments;
+			double a = pawn.RNStaminaRingStartAngle + 360. * from;
+			double b = pawn.RNStaminaRingStartAngle + 360. * to;
+			screen.DrawThickLine(cx + cos(a)*radius, cy + sin(a)*radius,
+				cx + cos(b)*radius, cy + sin(b)*radius, thickness, pawn.RNStaminaBarBack, 180);
+			if (from >= fraction) continue;
+			b = pawn.RNStaminaRingStartAngle + 360. * min(to, fraction);
+			screen.DrawThickLine(cx + cos(a)*radius, cy + sin(a)*radius,
+				cx + cos(b)*radius, cy + sin(b)*radius, thickness, ringColor, 255);
 		}
 	}
 

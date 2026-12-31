@@ -64,6 +64,7 @@ version "5.0.0"
 #include "zscript/actors/inventory/powerups.zs"
 
 #include "zscript/actors/player/player.zs"
+#include "zscript/rnplugs.zs"
 #include "zscript/actors/player/player_cheat.zs"
 #include "zscript/actors/player/player_inventory.zs"
 #include "zscript/actors/player/player_morph.zs"

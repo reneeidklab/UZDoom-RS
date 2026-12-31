@@ -40,6 +40,108 @@ class PlayerPawn : Actor
 	// 16 pixels of bob
 	const MAXBOB = 16.;
 
+	// RNPlugs are instantiated per pawn. Existing player classes have no addons.
+	private bool RNPluginsReady;
+	private Array<RNPlug> RNActivePlugins;
+	private bool RNMovementOwnerKnown;
+	private RNPlug RNLastMovementDriver;
+	// Read by the HUD. Updated by the active movement driver.
+	bool RNShowStamina;
+	double RNStamina, RNStaminaMax, RNStaminaBarWidth, RNStaminaBarHeight, RNStaminaBarOffset;
+	double RNStaminaRingRadius, RNStaminaRingThickness, RNStaminaRingStartAngle;
+	color RNStaminaBarFill, RNStaminaBarLow, RNStaminaBarBack;
+
+	virtual void RNConfigurePlugins() {}
+
+	void RNAddPlugin(RNPlug plug)
+	{
+		if (plug != null)
+		{
+			plug.Start();
+			RNActivePlugins.Push(plug);
+		}
+	}
+
+	RNPlug RNGetPlugin(class<RNPlug> type)
+	{
+		for (int i = 0; i < RNActivePlugins.Size(); i++)
+			if (RNActivePlugins[i].GetClass() == type) return RNActivePlugins[i];
+		return null;
+	}
+
+	private void RNEnsurePlugins()
+	{
+		if (!RNPluginsReady)
+		{
+			RNPluginsReady = true;
+			RNConfigurePlugins();
+		}
+	}
+
+	private void RNUpdateMovementOwner()
+	{
+		RNPlug driver = RNGetMovementDriver();
+		if (RNMovementOwnerKnown && driver != RNLastMovementDriver)
+		{
+			// Discard horizontal momentum from the previous controller once.
+			Vel.X = 0.;
+			Vel.Y = 0.;
+			RNShowStamina = false;
+		}
+		RNLastMovementDriver = driver;
+		RNMovementOwnerKnown = true;
+	}
+
+	private void RNPreparePlugins()
+	{
+		RNShowStamina = false;
+		for (int i = 0; i < RNActivePlugins.Size(); i++) RNActivePlugins[i].Prepare(self);
+	}
+
+	private void RNBeforeMove()
+	{
+		for (int i = 0; i < RNActivePlugins.Size(); i++) RNActivePlugins[i].BeforeMove(self);
+	}
+
+	private void RNAfterMove()
+	{
+		for (int i = RNActivePlugins.Size() - 1; i >= 0; i--) RNActivePlugins[i].AfterMove(self);
+	}
+
+	RNPlug RNGetMovementDriver()
+	{
+		RNPlug driver = null;
+		int priority = 0;
+		for (int i = 0; i < RNActivePlugins.Size(); i++)
+		{
+			int candidate = RNActivePlugins[i].MovementPriority();
+			if (candidate > priority)
+			{
+				priority = candidate;
+				driver = RNActivePlugins[i];
+			}
+		}
+		return driver;
+	}
+
+	private bool RNDriveMovement()
+	{
+		RNPlug driver = RNGetMovementDriver();
+		if (driver == null) return false;
+		driver.DriveMovement(self);
+		return true;
+	}
+
+	private void RNCameraPlugins()
+	{
+		for (int i = 0; i < RNActivePlugins.Size(); i++) RNActivePlugins[i].Camera(self);
+	}
+
+	private void RNResetCameras()
+	{
+		for (int i = 0; i < RNActivePlugins.Size(); i++) RNActivePlugins[i].ResetCamera(self);
+	}
+
 	int			crouchsprite;
 	int			MaxHealth;
 	int			BonusHealth;
@@ -1562,7 +1664,7 @@ class PlayerPawn : Actor
 	{
 		let player = self.player;
 		// [RH] Check for fast turn around
-		if (player.cmd.buttons & BT_TURN180 && !(player.oldbuttons & BT_TURN180))
+		if (RNGetMovementDriver() == null && (player.cmd.buttons & BT_TURN180) && !(player.oldbuttons & BT_TURN180))
 		{
 			player.turnticks = TURN180_TICKS;
 		}
@@ -1574,9 +1676,18 @@ class PlayerPawn : Actor
 		}
 		else
 		{
-			MovePlayer();
-			CheckJump();
-			CheckMoveUpDown();
+			RNBeforeMove();
+			if (RNDriveMovement())
+			{
+				RNAfterMove();
+			}
+			else
+			{
+				MovePlayer();
+				CheckJump();
+				RNAfterMove();
+				CheckMoveUpDown();
+			}
 		}
 	}
 
@@ -1701,17 +1812,24 @@ class PlayerPawn : Actor
 		}
 
 		bool totallyfrozen = CheckFrozen();
+		RNEnsurePlugins();
+		RNUpdateMovementOwner();
+		if (!totallyfrozen && player.playerstate != PST_DEAD && !reactiontime)
+			RNPreparePlugins();
 
 		// Handle crouching
-		CheckCrouch(totallyfrozen);
+		RNPlug movementDriver = RNGetMovementDriver();
+		if (movementDriver != null) movementDriver.DriveCrouch(self, totallyfrozen);
+		else CheckCrouch(totallyfrozen);
 		CheckMusicChange();
 
 		if (player.playerstate == PST_DEAD)
 		{
+			RNResetCameras();
 			DeathThink ();
 			return;
 		}
-		if (player.jumpTics != 0)
+		if (RNGetMovementDriver() == null && player.jumpTics != 0)
 		{
 			player.jumpTics--;
 			if (player.onground && player.jumpTics < -18)
@@ -1727,6 +1845,7 @@ class PlayerPawn : Actor
 		CheckPitch();
 		HandleMovement();
 		CalcHeight ();
+		RNCameraPlugins();
 		if (bMakeFootsteps) MakeFootsteps();
 
 		if (!(player.cheats & CF_PREDICTING))
